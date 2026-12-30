@@ -2,7 +2,7 @@
 
 This never reads the login token, cookies or network traffic and never calls Discord's API.
 It clicks and types on the page the user signed into, and stops at any login or captcha.
-The one thing it adds to the page, only while sending, can stop its own Enter if the chat has changed (browser.GUARD).
+The one thing it adds to the page, only while sending, can stop its own Enter or Backspace if the chat has changed (browser.GUARD).
 
 The selectors are guesses until checked against the real page. When something doesn't match,
 the code raises a clear error instead of returning messages it isn't sure about.
@@ -13,6 +13,7 @@ import unicodedata
 from collections import namedtuple
 from dataclasses import replace
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 
 from . import browser, config
@@ -32,7 +33,7 @@ HOME_LINK = f'a[href="{HOME}"]'
 DM_LABEL = re.compile(r"^(?P<unread>unread, |\d+ (?:unread )?mentions?, )?(?P<name>.+) "
                       # Seen on the real page: a status or member count follows, such as ", Offline".
                       # A status may hold anything, so this takes the longest name; see _label.
-                      r"\((?P<kind>direct|group) message\)(?:, .*)?$", re.S)
+                      r"\((?P<kind>direct|group) message\)(?:,|, .*)?$", re.S)  # a comma alone: cut short by _label
 ROW_ID = re.compile(r"^chat-messages-(\d+)-(\d+)$")
 BEGINNING = re.compile(r"beginning of", re.I)
 JUMP = re.compile(r"jump to present", re.I)
@@ -151,6 +152,9 @@ class PageChanged(RuntimeError):
 
 # state is sent, sending or failed. text is exactly what the page holds, for comparing; message.text is for showing.
 Row = namedtuple("Row", "id message state text own")
+# A message that was sent, but whose arrival isn't settled yet: its text, and the last message that had arrived before it.
+Doubt = namedtuple("Doubt", "text after")
+EARLIER = "An earlier message with the same words was never confirmed, so I can't tell which of the two arrived."
 
 
 # ---- how Discord draws what was typed ----
@@ -271,7 +275,8 @@ class Discord(browser.Site):
         self.base = (base_url or browser.SITES["discord"].partition("/channels/")[0]).rstrip("/")
         self.real_keychain, self.confirm_timeout = real_keychain, confirm_timeout
         self._direct: set[str] = set()  # chats known to be with one person
-        self._doubtful: set[tuple[str, str]] = set()  # (chat, text) of messages that left no trace but may still arrive
+        self._doubtful: dict[str, list[Doubt]] = {}  # by chat id
+        self._known: set[int] = set()  # messages on the page that can't be what became of a doubtful one
 
     # ---- dm.Backend ----
     def chats(self) -> list[Chat]:
@@ -304,7 +309,7 @@ class Discord(browser.Site):
                 link = self._page.locator(f'{DM_LIST} a[href="{path}"]')
                 listed = link.count()
                 if not listed and self._page.locator(DM_LINK).count():  # not near the visible part of the list
-                    listed = any(c.id == chat.id for c in self._walk_list())  # stops there
+                    listed = any(c.id == chat.id for c in islice(self._walk_list(), CHAT_LIMIT))  # stops there
                 if listed:
                     link.first.click()  # waits, if the page is just drawing its rows anew
                 else:
@@ -338,14 +343,13 @@ class Discord(browser.Site):
                 raise NotSent("Discord already has an unsent draft in this chat. "
                               "Send or clear it in Discord first.")
             rows = self._read(chat)
-            before = max((row.id for row in rows), default=0)
-            pending = sum(self._on_its_way(row, text) for row in rows)
             if chat.id in self._direct and not any(row.own for row in rows) \
                     and self._strangers(chat, rows) - {chat.name}:
                 raise NotSent("I can't tell which name in this chat is yours, so I couldn't "
                               "check that a message was sent.")
+            doubt = Doubt(text, self._settle(chat, rows))
             box.click()
-            with self._typing(lambda: self._clear(chat, box)):
+            with self._typing(lambda: self._clear(chat, text)):
                 self._page.keyboard.insert_text(text)
                 self._page.wait_for_timeout(200)  # let suggestions appear, if any
                 if self._page.locator(AUTOCOMPLETE).filter(visible=True).count():
@@ -361,7 +365,9 @@ class Discord(browser.Site):
                     raise NotSent("The text didn't go into Discord's message box correctly.")
                 guard = self._guard(box, RIGHT_BOX, [f"{HOME}/{chat.id}", written, label])
         with self._site(Unconfirmed):
-            self._press_and_confirm(chat, box, guard, found, text, before, pending)
+            self._doubtful[chat.id].append(doubt)
+            self._enter(box, guard)
+            self._confirm(chat, found, written.strip(EMPTY), doubt)
 
     # ---- sending ----
     def _composer(self, chat: Chat):
@@ -374,56 +380,95 @@ class Discord(browser.Site):
         raise NotSent(f"I can't find a message box for {chat.name}. "
                       "You may not be able to message them, or the chat was renamed.")
 
-    def _press_and_confirm(self, chat: Chat, box, guard, found, text: str, before: int, pending: int) -> None:
-        """Press Enter once. From here on, any doubt is reported as unconfirmed.
+    def _confirm(self, chat: Chat, found, written: str, doubt: Doubt) -> None:
+        """Wait for the message to arrive. Enter was pressed, so any doubt is reported as unconfirmed.
 
-        Another message with these words may be on its way: an earlier one of the user's, or in a group one by a
-        member with the user's name. So nothing is confirmed until none is, and as many have arrived as were sent.
+        An equal message may be on its way: an earlier one of the user's, or in a group one by a member with the user's
+        name. So nothing is confirmed until none is, and as many have arrived as may have been sent.
         """
-        doubts = {typed for where, typed in self._doubtful if where == chat.id}
-        self._doubtful.add((chat.id, text))
-        self._enter(box, guard)
-        end = time.monotonic() + self.confirm_timeout
-        while time.monotonic() < end:
-            self._check()
-            rows = [row for row in self._read(chat) if row.own and _same(text, row.text)]
-            waiting = any(self._on_its_way(row, text) for row in rows)
-            new = [row.state for row in rows if row.id > before]
-            if (waiting or new) and text not in doubts:  # from now on the page itself says what became of it
-                self._doubtful.discard((chat.id, text))
-            if "failed" in new and not waiting:
-                raise Unconfirmed("Discord marked the message as failed.")
-            # An emptied box shows Enter was accepted, whoever's name is on the message.
-            if not waiting and new.count("sent") > pending and found.count() == 1 and not self._draft(found):
-                if any(_same(typed, row.text) for typed in doubts for row in rows if row.id > before):
-                    raise Unconfirmed("An earlier message with the same words was never confirmed, "
-                                      "so I can't tell which of the two arrived.")
-                return
-            self._page.wait_for_timeout(100)
-        cleared = self._clear(chat, found)  # if Enter did nothing, don't leave the text there as a draft
-        raise Unconfirmed("The message didn't show up as sent." + ("" if cleared else f" {browser.LEFT}"))
+        taken = False  # whether Discord took the text out of the box. What is in there after that is the user's.
+        shown = False  # whether all that may be on its way was seen on the page, which then says what becomes of it
+        with self._typing(lambda: taken or self._clear(chat, doubt.text), Unconfirmed):
+            end = time.monotonic() + self.confirm_timeout
+            while True:
+                self._check()
+                held = self._draft(found) if found.count() == 1 else written
+                rows, doubts = self._traces(chat, doubt.text, self._read(chat))  # also checks whose box that was
+                taken = taken or written not in held
+                states = {row.state for row in rows}
+                shown = shown or bool(doubts) and self._waiting(rows) >= len(doubts)
+                if states == {"sent"} and taken and doubt in doubts and len(doubts) in (1, len(rows)):
+                    self._forget(chat, rows, doubts)
+                    return
+                failed = "failed" in states and "sending" not in states
+                if failed or time.monotonic() >= end:
+                    if shown:
+                        self._forget(chat, [], doubts)
+                    raise Unconfirmed(EARLIER if len(doubts) > 1 else "Discord marked the message as failed." if failed
+                                      else "The message didn't show up as sent.")
+                self._page.wait_for_timeout(100)
+
+    def _traces(self, chat: Chat, text: str, rows: list[Row]) -> tuple[list[Row], list[Doubt]]:
+        """The messages that may be what became of this text, and every doubtful one that any of them may be instead."""
+        def fits(row: Row, doubt: Doubt) -> bool:
+            return (row.state != "sent" or row.id > doubt.after) and _same(doubt.text, row.text)
+        doubts = self._doubtful[chat.id]
+        first = min((doubt.after for doubt in doubts), default=0)
+        rows = [row for row in rows if row.own and row.id not in self._known
+                and (row.state != "sent" or row.id > first) and _same(text, row.text)]
+        doubts = [doubt for doubt in doubts if any(fits(row, doubt) for row in rows)]
+        first = min((doubt.after for doubt in doubts), default=0)
+        return [row for row in rows if row.state != "sent" or row.id > first], doubts
 
     @staticmethod
-    def _on_its_way(row: Row, text: str) -> bool:
-        return row.own and row.state == "sending" and _same(text, row.text)
+    def _waiting(rows: list[Row]) -> int:
+        return sum(row.state == "sending" for row in rows)
+
+    def _forget(self, chat: Chat, rows: list[Row], doubts: list[Doubt]) -> None:
+        self._known.update(row.id for row in rows)
+        self._doubtful[chat.id] = [doubt for doubt in self._doubtful[chat.id] if doubt not in doubts]
+
+    def _settle(self, chat: Chat, rows: list[Row]) -> int:
+        """Forget each doubt whose messages all show by now, neither more nor fewer, and note every other message that is
+        on its way or has failed. Gives the last message that has arrived."""
+        doubts = self._doubtful.setdefault(chat.id, [])
+        for doubt in doubts:
+            found, same = self._traces(chat, doubt.text, rows)
+            if self._waiting(found) >= len(same):  # these are the ones, so they are noted anew below: none has arrived yet
+                self._forget(chat, [], same)
+            elif not self._waiting(found) and len(found) == len(same):
+                self._forget(chat, found, same)
+        doubts = self._doubtful[chat.id]
+        self._known.update(row.id for row in rows if row.state == "failed" and not any(_same(d.text, row.text) for d in doubts))
+        # Only what has arrived has an id made by Discord. Others go by this computer's clock, which may be ahead.
+        last = max((row.id for row in rows if row.state == "sent"), default=0)
+        sending = [row.text for row in rows if row.own and row.state == "sending"]
+        for text in sending:
+            if sum(_same(d.text, text) for d in doubts) < sum(_same(text, other) for other in sending):
+                doubts.append(Doubt(text, last))
+        return last
 
     def _draft(self, box) -> str:
         return box.evaluate(READ_BOX)[0].strip(EMPTY)
 
-    def _clear(self, chat: Chat, box) -> bool:
-        """Empty this chat's message box, which held nothing before. Never touches a security check or another chat.
-        Says whether the box is empty now."""
+    def _clear(self, chat: Chat, text: str) -> bool:
+        """Take this text out of this chat's message box again. Never touches a security check, another chat, or any
+        other words, which are the user's. Says whether the box is empty now."""
         self._check()
-        try:
-            self._check_open(chat)
-            if self._draft(box):
+        box = self._composer(chat).element_handle()
+        if self._draft(box):
+            written, label = box.evaluate(READ_BOX)
+            if not _same(text, written.strip(EMPTY)):
+                return False
+            guard = self._guard(box, RIGHT_BOX, [f"{HOME}/{chat.id}", written, label], "Backspace")
+            try:
                 box.press("ControlOrMeta+a")
                 box.press("Backspace")
-            return not self._draft(box)
-        except NotSignedIn:
-            raise
-        except Exception:
-            return False  # only tidying up; the real error is already being raised
+            finally:
+                guard.evaluate("g => g.end()")
+        empty = not self._draft(box)
+        self._check_open(chat)  # otherwise that was another chat's box
+        return empty
 
     # ---- reading ----
     def _walk_list(self, found: ChatList | None = None):
@@ -476,8 +521,8 @@ class Discord(browser.Site):
         the longest is taken: sending there is refused, while a shorter one could be someone else's name.
         """
         longest = found = DM_LABEL.match(label)
-        if longest and one_line(longest["name"]) not in one_line(drawn):
-            lines = {one_line(line) for line in drawn.splitlines()}
+        lines = {one_line(line) for line in drawn.splitlines()}
+        if longest and one_line(longest["name"]) not in lines:
             while found := DM_LABEL.match(label[:found.end("name")]):
                 if one_line(found["name"]) in lines:
                     return found

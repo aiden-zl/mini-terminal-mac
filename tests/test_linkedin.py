@@ -270,3 +270,27 @@ def test_the_check_reports_what_holds_and_nothing_private(start, site, mode, bad
     assert not any(word in said for word in ("Sam", "Ana", "Rita", "Acme", "2-aa", "See you", "127.0.0.1"))
     if mode == "sealed":
         assert "sealed part of the page: 1" in said
+
+
+@needs_chrome
+def test_one_other_person_in_a_group_is_never_taken_for_the_user(start):
+    li = start("renamed")  # nothing marks other people's messages any more, and only one of them has written
+    li.chats()
+    li._page.evaluate("said['2-bb'] = [['Ana Ruiz', false, 'hi']]")
+    with pytest.raises(RuntimeError, match="may not be yours"):
+        li.open_chat(GROUP)
+
+
+@needs_chrome
+def test_words_typed_in_chrome_meanwhile_are_kept(start, site, monkeypatch):
+    li = start()
+    li.open_chat(SAM)
+    enter = li._enter
+
+    def then_type(*args):
+        enter(*args)
+        li._page.wait_for_function("!document.querySelector('[role=textbox]').textContent")
+        li._page.evaluate("document.querySelector('[role=textbox]').textContent = 'and one more'")
+    monkeypatch.setattr(li, "_enter", then_type)
+    li.send(SAM, "hello")
+    assert site.attempts == ["2-aa:hello"] and li._look()["composers"] == ["and one more"]

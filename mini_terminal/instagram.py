@@ -28,12 +28,18 @@ INBOX_LINK = 'a[href="/direct/inbox/"]:has(svg[aria-label="Messages"])'  # other
 THREAD_PATH = re.compile(r"/direct/t/([^/?#]+)")  # address of an open chat (and a row's link)
 # An open chat, a group, was seen on the real page on 2026-12-30. None of the messages drawn then was the user's own.
 TITLE = "h2 span[title]"  # above the messages: the chat's name, exactly as in the list
+HEADER = "h1, h2, h3, a[href], span[title]"  # a guess: what may hold the name instead, as in a chat with one person
 GROUP = '[role="group"][tabindex="-1"]'  # one for each message. Those far out of view are left out
 ARTICLE = '[role="article"]'  # the message itself, in its group. The person's name may be above it
 ACTION = re.compile(r"^(?:React|Reply) to message \S+ (.+)$")  # label of a hidden button beside it, with a username
 BODY = '[dir="auto"]'  # the message's words, and any other piece of text
-WHEN = re.compile(r"\d{1,2}:\d\d\s*(?:[AP]M)?$", re.I)  # how a text between messages ends if it is a date
-ABOVE = re.compile(r"\b(?:replied to|sent|forwarded|shared|reacted)\b", re.I)  # in what stands above a message but is no name
+PROFILE = '[aria-label^="Open the profile page of "]'  # the picture beside a message, never the user's own
+WHEN = re.compile(r"^(?:(?:today|yesterday|at|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|\d{1,4}|"  # a text between messages that is a date
+                  r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)[\s,./-]+)*\d{1,2}:\d\d\s*(?:[ap]m)?$", re.I)
+# In what stands above a message but is no name. A line that is quoted there may stand beside it.
+ABOVE = re.compile(r"\b(?:repl(?:ied|ying)|sent|forwarded|shared|reacted|edited|pinned|mentioned)\b", re.I)
+# What the site says below a message about its state. Any other text between or below messages is shown.
+STATUS = re.compile(r"^(?:Seen\b.*|(?:Sent|Delivered|Active)(?: (?:\d.*|just now|now|today|yesterday))?|.*\btyping\W*)$", re.I)
 ME = "You"  # what READ calls the signed-in user
 SENDER_END = re.compile(r"(?<=.) (?:sent$|replied to(?= .))")  # what follows the name in the heading READ makes up
 COMPOSER = '[role="textbox"][contenteditable="true"][aria-placeholder^="Message"]'
@@ -62,6 +68,7 @@ SCROLLS = 200  # times the list is scrolled through, at most
 LOADS, SEARCH = 3, 10  # times the site is made to load older chats, at most: for `more`, and to find a name
 SEE = "To see its hidden window, type show, or /show in a chat."
 SETTLE = 2.0  # seconds a sent message must stay on the page without an error
+AWAY = f"Chrome shows older messages of this chat, so I couldn't see yours arrive. {SEE} Scroll down to the newest one there."
 EARLIER = "An earlier message with the same words was never confirmed, so I can't tell which of them arrived."
 LOGIN = f"Type quit, then run: {config.command('login instagram')}"
 # Problems that also show while no chat is open, so `mt check` can say more about them.
@@ -79,6 +86,7 @@ TOOLS = """
       if (n.nodeType === 3) return keep ? n.data : n.data.replace(/\\s+/g, ' ');
       if (n.nodeType !== 1) return '';
       if (n.tagName === 'IMG') return n.alt;
+      if (n.tagName === 'title') return '';  // of a drawing
       if (n.tagName === 'BR') return '\\n';
       const display = getComputedStyle(n).display;
       if (display === 'none') return '';
@@ -108,46 +116,70 @@ HELPERS = TOOLS + """
   while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(scroller).overflowY)))
     scroller = scroller.parentElement;
   const elsewhere = e => shown(e) && !lists.some(l => l.contains(e));
-  const panes = all(document, s.title).filter(elsewhere), boxes = all(document, s.composer).filter(elsewhere);
-  const href = r => r.getAttribute('href') || '', title = p => clean(p.title);
-  const groups = () => outer(document, s.group).filter(g => elsewhere(g) && (g.querySelector(s.article) || clean(words(g))));
-  // The messages with the texts between them, and the texts below them all, such as "Seen".
-  const inChat = () => {
-    const found = groups();
-    let area = found[0];
-    while (area && !/auto|scroll/.test(getComputedStyle(area).overflowY)) area = area.parentElement;
-    if (!area) return {rows: found, below: []};
-    const loose = outer(area, s.body).filter(e => shown(e) && clean(words(e)) && !found.some(g => g.contains(e)));
-    const after = e => found.at(-1).compareDocumentPosition(e) & 4;
-    const below = loose.filter(e => after(e) && !isDate(e));
-    const rows = [...found, ...loose.filter(e => !below.includes(e))].sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1);
-    return {rows, below};
+  const boxes = all(document, s.composer).filter(elsewhere), href = r => r.getAttribute('href') || '';
+  const rect = e => e.getBoundingClientRect(), before = (a, b) => a.compareDocumentPosition(b) & 4;
+  const scrolls = e => { while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; };
+  const groups = outer(document, s.group).filter(elsewhere), articles = all(document, s.article).filter(elsewhere);
+  const holds = g => g.querySelector(`${s.article}, img, svg, video`) || clean(words(g));
+  // The box that the messages scroll in. If there are several, one may be another chat's, so none counts.
+  const areas = new Set((articles.length ? articles : groups.filter(holds)).map(e => scrolls(groups.find(g => g.contains(e)) || e)));
+  const area = areas.size === 1 ? [...areas][0] : null;
+  // Messages out of view may be left empty. Above the first one drawn they are only older; elsewhere they are missing.
+  const inArea = groups.filter(g => area?.contains(g)), first = inArea.findIndex(holds);
+  const messageRows = () => first < 0 ? [] : inArea.slice(first);
+  // The chat's name: in the usual place, or else in the nearest part above the messages that holds any name.
+  const title = p => clean((p.matches('[title]') ? p : p.querySelector('[title]'))?.title || words(outer(p, s.body)[0] || p));
+  const header = () => {
+    const from = area || boxes[0], names = p => outer(p, s.header).filter(e => elsewhere(e) && !area?.contains(e) && before(e, from) && title(e));
+    for (let p = from; p && !lists.some(l => p.contains(l)); p = p.parentElement)
+      if (names(p).length) return names(p).filter((e, i, all) => all.findIndex(o => title(o) === title(e)) === i);
+    return [];
   };
-  const isDate = e => !e.matches(s.group) && new RegExp(s.when, 'i').test(clean(words(e)));
-  const messageRows = () => inChat().rows;
+  const usual = all(document, s.title).filter(e => elsewhere(e) && !area?.contains(e)), panes = usual.length ? usual : header();
 """
 # Reads everything in one go, so the page can't change halfway through.
 READ = "s => {" + HELPERS + """
-  const {rows: messages, below} = inChat();
-  // The user's own messages are on the right. A username is on both sides only if that is no longer so.
-  const article = r => r.querySelector(s.article);
-  const onRight = r => {
-    const a = article(r).getBoundingClientRect(), g = r.getBoundingClientRect();
-    return a.left - g.left > g.right - a.right;
+  const bubbles = messageRows(), seen = e => shown(e) && rect(e).width > 1 && rect(e).height > 1;
+  const textIn = root => {
+    const found = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) if (clean(walk.currentNode.data)) found.push(walk.currentNode.parentElement);
+    return found.filter(seen);
   };
-  const user = r => all(r, '[aria-label]').map(e => (clean(e.getAttribute('aria-label')).match(new RegExp(s.action)) || [])[1]).find(Boolean) || '';
-  const above = r => outer(r, s.body).filter(e => !article(r).contains(e) && e.compareDocumentPosition(article(r)) & 4 && !e.closest('a'));
+  // Texts between and below the messages, each in its outermost piece, and messages that are in no group.
+  const piece = e => { let found = e; for (; e !== area; e = e.parentElement) if (e.matches(s.body)) found = e; return found; };
+  const inGroup = e => inArea.some(g => g.contains(e));
+  const loose = !area ? [] : outermost([...new Set(textIn(area).filter(e => !inGroup(e) && !e.closest(s.composer) && !e.closest(s.article)).map(piece))]);
+  const status = e => new RegExp(s.status, 'i').test(clean(words(e)));
+  const isDate = e => loose.includes(e) && new RegExp(s.when, 'i').test(clean(words(e)));
+  const messages = [...bubbles, ...loose.filter(e => !status(e)), ...articles.filter(a => area && !inGroup(a))].sort((a, b) => before(a, b) ? -1 : 1);
+  const parts = r => outer(r, s.article);
+  const inside = (r, e) => parts(r).some(a => a.contains(e));
+  const users = r => new Set(all(r, '[aria-label]').map(e => (clean(e.getAttribute('aria-label')).match(new RegExp(s.action)) || [])[1]).filter(Boolean));
+  const user = r => [...users(r)][0] || '';
+  const above = r => outermost(all(r, s.body).filter(e => !inside(r, e) && !parts(r).some(a => e.contains(a))
+    && before(e, parts(r)[0]) && !e.closest('a, button, [role="button"]'))).map(e => clean(words(e))).filter(Boolean);
   const named_ = r => {
-    const found = above(r).map(e => clean(words(e))).filter(t => t && !new RegExp(s.above, 'i').test(t));
-    return found.length === 1 && found[0] !== s.me ? found[0] : '';
+    const found = above(r);
+    return found.length === 1 && found[0] !== s.me && !new RegExp(s.above, 'i').test(found[0]) ? found[0] : '';
   };
-  const said = messages.filter(r => r.matches(s.group) && article(r));
-  const theirs = said.filter(r => !onRight(r)), users = new Set(theirs.map(user).filter(Boolean));
-  const names = new Map(theirs.filter(r => user(r) && named_(r)).map(r => [user(r), named_(r)]));
+  const said = bubbles.filter(r => parts(r).length);
+  // The user's own messages are on the right. A message as wide as the chat is on neither side, so its username decides.
+  const side = r => {
+    const boxes = parts(r).map(rect), g = rect(r);
+    const off = Math.min(...boxes.map(a => a.left)) - g.left - g.right + Math.max(...boxes.map(a => a.right));
+    const at = Math.abs(off) > g.width / 6 ? Math.sign(off) : 0;
+    return at + (all(r, s.profile).some(e => !inside(r, e)) ? at > 0 ? 1 : -1 : 0);  // 2 if that contradicts itself
+  };
+  const names = new Map(), usersOn = which => said.filter(r => Math.sign(side(r)) === which && user(r)).map(user);
+  const theirs = new Set(usersOn(-1)), own = new Set([...usersOn(1), ...lists.flatMap(l => all(l, 'h2')).map(e => clean(words(e)))]);
+  // If one person seems to have two names, one of them is something else.
+  for (const r of said) if (named_(r)) names.set(user(r), [named_(r), undefined].includes(names.get(user(r))) ? named_(r) : '');
   const isMe = u => u.toLowerCase() === s.me.toLowerCase();
-  const sender = r => {  // '' if it isn't clear
-    if (onRight(r)) return users.has(user(r)) ? '' : s.me;
-    return isMe(user(r)) ? '' : named_(r) || names.get(user(r)) || user(r) || 'Someone';
+  const whose = r => {  // [the sender, or '' if it isn't clear, whether that is the user]
+    const u = user(r), at = side(r);
+    if (at > 1 || users(r).size > 1 || theirs.has(u) && own.has(u)) return ['', false];
+    if (at > 0 || !at && own.has(u)) return [s.me, true];
+    return [isMe(u) ? '' : u ? names.get(u) || u : named_(r) || 'Someone', false];
   };
   return {
     url: location.href,
@@ -160,21 +192,31 @@ READ = "s => {" + HELPERS + """
                        end: more.length ? Math.min(...more.map(y)) : tall.offsetHeight},
     more: more.length > 0,
     panes: panes.map(title),
+    away: !!area && (getComputedStyle(area).flexDirection === 'column-reverse' ? -area.scrollTop
+      : area.scrollHeight - area.clientHeight - area.scrollTop) > area.clientHeight,
+    mixed: bubbles.some((r, i) => i && rect(r).top < rect(bubbles[i - 1]).top - 1),
     last: messages.indexOf(s.last),
     messages: messages.map(r => {
       const later = !!s.last && s.last.isConnected && !!(s.last.compareDocumentPosition(r) & 4);  // than the last before sending
-      if (isDate(r)) return {heads: [], body: '', date: clean(words(r)), more: false, rest: '', later};
+      const row = {heads: [s.site + ' sent'], mine: false, body: '', date: '', more: true, extra: false, rest: '', later};
+      if (isDate(r)) return {...row, heads: [], date: clean(words(r)), more: false};
+      if (!bubbles.includes(r) && r.matches(s.article)) return {...row, heads: []};
       if (!said.includes(r))  // what the site itself says, such as who named the group, or a missed call
-        return {heads: [s.site + ' sent'], body: lines(r).join('\\n'), date: '', more: true, rest: '', later};
-      const bodies = outer(r, s.body).filter(b => article(r).contains(b)), who = sender(r);
-      // Whatever else is said of it, such as "Failed to send", in words or in the label of a picture.
+        return {...row, body: loose.includes(r) || holds(r) ? lines(r).join('\\n') : '[a message that is out of view]'};
+      const bodies = parts(r).flatMap(a => a.matches(s.body) ? [a] : outer(a, s.body)), [who, mine] = whose(r);
+      // Whatever else is said of it, such as "Failed to send", in words or in the label of a picture, or right below it.
       const buttons = all(r, s.group_label), rest = [], walk = document.createTreeWalker(r, NodeFilter.SHOW_TEXT);
       const skip = e => [...bodies, ...buttons].some(o => o.contains(e));
       while (walk.nextNode()) if (!skip(walk.currentNode)) rest.push(walk.currentNode.data);
-      rest.push(...all(r, '[aria-label]').filter(e => !skip(e) && !e.closest('a')).map(e => e.getAttribute('aria-label')));
-      if (r === said.at(-1)) rest.push(...below.map(e => clean(words(e))).filter(t => !/^Seen\\b/.test(t)));
-      return {heads: who ? [who + ' sent'] : [], body: bodies.map(b => lines(b).join('\\n')).filter(Boolean).join('\\n'),
-              date: '', more: true, rest: rest.map(clean).filter(Boolean).join('\\n'), later};
+      rest.push(...all(r, '[aria-label], [alt], [title]').filter(e => !skip(e) && !e.closest('a'))
+        .flatMap(e => ['aria-label', 'alt', 'title'].map(a => e.getAttribute(a))));
+      const next = bubbles[bubbles.indexOf(r) + 1];
+      rest.push(...loose.filter(e => before(r, e) && (!next || before(e, next)) && !status(e)).map(e => clean(words(e))));
+      const other = parts(r).flatMap(textIn).filter(e => !skip(e)).map(e => clean(words(e)));
+      const media = parts(r).flatMap(a => all(a, 'img, video, audio, canvas')).some(e => !skip(e) && shown(e) && rect(e).width > 40);
+      const body = bodies.map(b => lines(b).join('\\n')).filter(Boolean).join('\\n');
+      return {...row, heads: who ? [who + ' sent'] : [], mine, body: body || other.join('\\n'), extra: media || !!body && other.length > 0,
+              rest: rest.map(clean).filter(Boolean).join('\\n')};
     }),
     composers: boxes.map(b => clean(words(b))),
   };
@@ -204,6 +246,7 @@ LAST_ROW, FIND_ROW, RIGHT_BOX = scripts(HELPERS)
 SCROLL = "([s, to]) => {" + HELPERS + "if (scroller) scroller.scrollTop = to; }"
 SELECTORS = {"name": CHAT_NAME, "text": CHAT_TEXT, "time": CHAT_TIME, "loading": LOADING,
              "thread": THREAD_PATH.pattern, "list": CHAT_LIST, "row": CHAT_ROW, "unread": UNREAD, "title": TITLE,
+             "header": HEADER, "profile": PROFILE, "status": STATUS.pattern,
              "group": GROUP, "group_label": '[role="group"][aria-label]', "article": ARTICLE, "action": ACTION.pattern,
              "body": BODY, "when": WHEN.pattern, "above": ABOVE.pattern, "me": ME, "site": "Instagram",
              "composer": COMPOSER, "challenge": CHALLENGE, "dialog": DIALOG}
@@ -224,6 +267,10 @@ class PageChanged(RuntimeError):
 
 def _clean(text: str) -> str:
     return " ".join(text.split())
+
+
+def _plain(text: str) -> str:
+    return _clean(text.replace("\ufe0f", ""))  # an invisible mark that sites leave out of some emoji, or add
 
 
 class Instagram(browser.Site):
@@ -274,7 +321,8 @@ class Instagram(browser.Site):
             raise RuntimeError(f"This chat is named {ME}, so I can't tell your messages apart.")
         with self._site(start=True):
             self._open = self._last = None
-            listed, _ = self._listed(self._wait_for_list())
+            was = self._wait_for_list()
+            listed, _ = self._listed(was)
             if self._loads and chat not in listed.values() and chat.id not in [c.id for c in listed.values()]:
                 # The page was loaded again since, and so forgot the older chats the user asked for.
                 listed, _ = self._listed(self._load_older(self._read(), self._loads, lambda c: c.id == chat.id))
@@ -291,13 +339,16 @@ class Instagram(browser.Site):
                 raise RuntimeError(f"The chat list moved before I could open {chat.name}. Try again.")
             row.click(timeout=self.timeout * 1000)
 
-            def arrived(page):
-                return self._is_open(page, chat) and page["messages"]
+            until = time.monotonic() + SETTLE
+
+            def arrived(page):  # the name may change before the messages do
+                return self._is_open(page, chat) and page["messages"] and (
+                    self._thread(page) == self._thread(was) or page["messages"] != was["messages"] or time.monotonic() > until)
             try:
                 page = self._wait(arrived, "")
             except PageChanged:
                 page = self._look()  # which part is missing, without anything that is private
-                parts = {"its address": self._thread(page), "its name": page["panes"], "messages": page["messages"]}
+                parts = {"address": self._thread(page), "name": page["panes"], "messages in one scrolling box": page["messages"]}
                 missing = " or ".join(part for part, found in parts.items() if not found)
                 raise self._odd(f"{chat.name}'s messages didn't appear; " + (f"found no {missing}" if missing else "another chat did")) from None
             thread = self._thread(page)
@@ -352,6 +403,9 @@ class Instagram(browser.Site):
             with self._typing(lambda: self._clear(box, ready)):
                 box.fill(text, timeout=self.timeout * 1000)
                 page = self._read()
+                if ready(page) and page["composers"] != [_clean(text)]:  # the site may take a moment to redraw it
+                    self._page.wait_for_timeout(200)
+                    page = self._read()
                 if not ready(page) or page["composers"] != [_clean(text)]:
                     raise RuntimeError("The chat or message box changed while I was filling it in.")
                 self._sendable(page)
@@ -361,19 +415,22 @@ class Instagram(browser.Site):
         # From here on it may have been sent, so every failure must say so.
         self._doubtful[key] = Doubt(self._last, says, enters)
         with self._site(Unconfirmed):
-            self._enter(box, guard)
-
             def appeared(page):
                 # Older messages may load at any time, so only what comes after the last one there was counts.
-                return (ready(page) and self._count(page, text) == enters and page["composers"] == [""]
+                # The box may already hold what the user types next in Chrome.
+                return (ready(page) and self._count(page, text) == enters
+                        and len(page["composers"]) == 1 and page["composers"] != [_clean(text)]
                         and not (counted and self._last_row(page) != says))
-            # The site may show a message before it is delivered, then mark it as failed.
             try:
+                self._enter(box, guard)
+                # The site may show a message before it is delivered, then mark it as failed.
                 self._wait(appeared, "", hold=SETTLE)
-            except NotSignedIn:
+            except (NotSignedIn, Unconfirmed, browser.Refused):
                 raise
-            except RuntimeError as e:
-                cleared = self._clear(box, ready)  # if Enter did nothing, don't leave a draft behind
+            except Exception as e:
+                if self._window_closed(e):
+                    raise
+                cleared = self._clear(box, ready, text)  # if Enter did nothing, don't leave a draft behind
                 raise RuntimeError((EARLIER if doubt else "The message didn't appear, or was marked as not delivered.")
                                    + ("" if cleared else f" {browser.LEFT}")) from e
             if doubt and not counted:
@@ -384,14 +441,17 @@ class Instagram(browser.Site):
         return PageChanged(what, self.NAME)
 
     def _sendable(self, page: dict) -> None:
-        """Fail if Enter wouldn't send."""
+        """Fail if Enter wouldn't send, or if I couldn't tell."""
+        if page.get("away"):
+            raise NotSent(AWAY)
 
     # ---- Chrome ----
-    def _clear(self, box, ready) -> bool:
-        """Empty the message box, which held nothing before, if it's still this chat's. Says whether it is empty now."""
+    def _clear(self, box, ready, sent: str = "") -> bool:
+        """Empty the message box, which held nothing before, if it's still this chat's. Says whether it is empty now.
+        Once the text was sent, any other words there are the user's own, and stay."""
         from playwright.sync_api import Error
         try:
-            if ready(page := self._look()) and any(page["composers"]):
+            if ready(page := self._look()) and any(page["composers"]) and (not sent or page["composers"] == [_clean(sent)]):
                 box.fill("", timeout=browser.LEAVE_WAIT * 1000)
                 page = self._look()
             return ready(page) and page["composers"] == [""]
@@ -566,6 +626,8 @@ class Instagram(browser.Site):
         return bool(row["date"]) and not row["heads"] and not row["body"] and not row.get("more")
 
     def _messages(self, page: dict) -> list[Message]:
+        if page.get("mixed"):
+            raise self._odd("messages out of order")
         found, when = [], ""
         for row in page["messages"]:
             if self._is_date(row):
@@ -577,8 +639,10 @@ class Instagram(browser.Site):
                 raise PageChanged("a message without a clear sender")
             # "You replied to Sam sent" may be from me or from "You replied to Sam", so show all of it.
             who = heading[:ends[0]] if len(ends) == 1 else heading
-            mine = who == ME
+            mine = who == ME and row["mine"]  # a friend may be named that too
             text = row["body"] or "[not text: see it on Instagram]"
+            if row["body"] and row.get("extra"):
+                text += " [more: see it on Instagram]"
             if mine and NOT_DELIVERED.search(row["rest"]):
                 text += " [not delivered]"
             found.append(Message(who, text, mine, when))
@@ -593,7 +657,11 @@ class Instagram(browser.Site):
     def _count(self, page: dict, text: str) -> int:
         """How many delivered messages of mine, sent since the last row before sending, say exactly this."""
         rows = [r for r in page["messages"] if not self._is_date(r)]
-        undelivered = NOT_DELIVERED if LINK.search(text) else MAYBE_NOT_DELIVERED
-        return sum(m.mine and r.get("later", True) and _clean(m.text) == _clean(text)
-                   and not undelivered.search(r["rest"])
-                   for m, r in zip(self._messages(page), rows, strict=True))
+        linked, wanted = LINK.search(text), _plain(text)
+
+        def arrived(row) -> bool:
+            if _plain(row["body"]) == wanted:
+                return not (NOT_DELIVERED if linked else MAYBE_NOT_DELIVERED).search(row["rest"])
+            # A link's preview may be part of the message.
+            return bool(linked) and wanted in map(_plain, row["body"].split("\n")) and not NOT_DELIVERED.search(row["body"] + "\n" + row["rest"])
+        return sum(m.mine and r.get("later", True) and arrived(r) for m, r in zip(self._messages(page), rows, strict=True))

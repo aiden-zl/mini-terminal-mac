@@ -38,13 +38,13 @@ LEAVE_WAIT = 2.0  # seconds for a chat to go away
 
 # Watches for the Enter that sends a message. Pressing a key takes a moment, in which the user may click another
 # chat, so the page itself checks once more, at the instant the key arrives and before the site hears of it.
-# RIGHT is each site's own check. It only ever stops a key; it never presses one.
+# RIGHT is each site's own check. It only ever stops a key; it never presses one. KEY may also be the one that empties the box.
 GUARD = """(box, wanted) => {
   const right = RIGHT;
   const good = target => box.isConnected && box.contains(target) && right(box, wanted);
   const kinds = ['keydown', 'keypress', 'keyup'], guard = {state: good(box) ? 'waiting' : 'wrong'};
   const heard = e => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'KEY') return;
     if (guard.state === 'waiting') guard.state = good(e.composedPath()[0]) ? 'passed' : 'stopped';
     if (guard.state === 'stopped') { e.preventDefault(); e.stopImmediatePropagation(); }
   };
@@ -137,26 +137,37 @@ class Site:
         raise NotImplementedError
 
     # ---- shared ----
-    def _guard(self, box, right: str, wanted):
-        """Check the box once more and start watching for Enter. Fails while nothing has been sent."""
-        guard = box.evaluate_handle(GUARD.replace("RIGHT", right), wanted)
+    def _guard(self, box, right: str, wanted, key: str = "Enter"):
+        """Check the box once more and start watching for the key. Fails while nothing has been sent."""
+        guard = box.evaluate_handle(GUARD.replace("RIGHT", right).replace("KEY", key), wanted)
         if guard.evaluate("g => g.state") == "wrong":
             guard.evaluate("g => g.end()")
             raise NotSent("The chat or message box changed just before sending.")
         return guard
 
     @contextmanager
-    def _typing(self, clear):
-        """After a failure in here nothing was sent, but the text may be in the message box. clear() empties it, or
-        gives False if it can't make sure of that."""
+    def _typing(self, clear, failure: type[RuntimeError] = NotSent):
+        """After a failure in here the text may still be in the message box. clear() empties it. If it gives False or
+        fails, as on a page that stopped answering, the user is told."""
         try:
             yield
         except NotSignedIn:
             raise
         except Exception as e:
-            if not clear():
-                raise NotSent(f"{self._explain(e)} {LEFT}") from None
-            raise
+            cleared = False
+            try:
+                cleared = clear()
+            except NotSignedIn:
+                raise
+            except Exception:
+                pass  # only tidying up; the real error is the first one
+            if cleared or self._window_closed(e):
+                raise
+            raise failure(self._left(e)) from None
+
+    def _left(self, e: Exception) -> str:
+        said = f"{self._explain(e)} {LEFT}"
+        return said if len(said) <= 200 else f"{LEFT} {self._explain(e)}"  # the screen cuts the end of a longer one
 
     def _enter(self, box, guard) -> None:
         """Press Enter once, on this very box. If the site has replaced it, this fails without pressing."""
@@ -171,8 +182,10 @@ class Site:
             raise Unconfirmed(f"The chat or message box changed at that moment, so I stopped the Enter key. {LEFT}")
         if problem and state == "waiting":
             raise Unconfirmed(f"The Enter key didn't reach the message box. {LEFT}")
-        if problem:
+        if problem and self._window_closed(problem):
             raise problem
+        if problem:
+            raise Unconfirmed(self._left(problem))
 
     @contextmanager
     def _site(self, failure: type[RuntimeError] = RuntimeError, start: bool = False, no_chat: bool = False):

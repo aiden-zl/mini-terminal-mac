@@ -9,7 +9,7 @@ from test_mail_slow import ME, gmail, listed  # noqa: F401  (gmail is a fixture:
 from test_review4 import SAM, chrome, discord, insta, needs_chrome, outcome, server  # noqa: F401
 from test_sitefix import opened  # noqa: F401  (a fixture: a site with Sam's chat open)
 
-from mini_terminal import mail
+from mini_terminal import browser, mail
 from mini_terminal.dm import NotSent, Unconfirmed
 
 
@@ -32,7 +32,6 @@ BOX = "document.querySelector('[role=textbox]')"
 
 # ---- 1: words typed in Chrome while the app waits for its message to show ----
 @needs_chrome
-@problem(1)
 @pytest.mark.parametrize("what", ["the report", "the user's words"])
 @pytest.mark.parametrize("site, mode", [("discord", "slow"), ("instagram", "slow-send")])
 def test_words_typed_in_chrome_meanwhile_are_kept_and_the_message_is_still_confirmed(
@@ -56,7 +55,6 @@ def test_words_typed_in_chrome_meanwhile_are_kept_and_the_message_is_still_confi
 
 # ---- 2: a Discord message that was only late ----
 @needs_chrome
-@problem(2)
 def test_discord_the_same_words_can_be_confirmed_again_once_the_late_message_shows(opened, server):  # noqa: F811
     """Instagram does this. Here every "thanks" for the rest of the day is called unconfirmed, though all arrive."""
     discord, sam = opened("discord")  # noqa: F811
@@ -124,7 +122,6 @@ def test_letters_outside_the_named_character_set_are_shown(named, real, words):
 
 # ---- 7: clearing the box just as the user switches chats ----
 @needs_chrome
-@problem(7)
 def test_discord_clearing_never_empties_another_chats_box(opened, server, monkeypatch):  # noqa: F811
     """For a site that keeps one box for all chats. The switch comes right after the app's last look at the box."""
     discord, sam = opened("discord")  # noqa: F811
@@ -141,6 +138,59 @@ def test_discord_clearing_never_empties_another_chats_box(opened, server, monkey
     monkeypatch.setattr(discord, "_draft", draft)
     need(isinstance(outcome(discord.send, sam, "hello"), NotSent) and len(looks) > 1)
     assert discord._page.evaluate(f"{BOX}.textContent") == "my draft"
+
+
+@needs_chrome
+@pytest.mark.parametrize("moment", ["before the guard", "after the guard", "once all is selected"])
+@pytest.mark.parametrize("words", ["my draft", "hello"])  # also if it happens to say the same
+@pytest.mark.parametrize("where", ["/channels/@me/103", ""])
+def test_discord_clearing_only_ever_takes_out_its_own_text(opened, server, monkeypatch, where, words, moment):  # noqa: F811
+    """Enter did nothing. While the box is emptied, the user turns to another chat with the same box, or writes in it."""
+    if not where and words == "hello":
+        return  # nothing changes
+    discord, sam = opened("discord", "swallow")  # noqa: F811
+    discord.confirm_timeout = 0.3
+    change = (f"history.pushState({{}}, '', '{where}');" if where else "") + f"{BOX}.textContent = '{words}';"
+    real, ran = discord._guard, []
+
+    def guard(box, right, wanted, key="Enter"):
+        if key == "Enter":
+            return real(box, right, wanted)
+        ran.append(key)
+        if moment == "before the guard":
+            discord._page.evaluate("() => {" + change + "}")
+        elif moment == "once all is selected":
+            discord._page.evaluate(f"() => {BOX}.addEventListener('keyup', e => {{ if (e.key === 'a') {{ {change} }} }})")
+        watching = real(box, right, wanted, key)
+        if moment == "after the guard":
+            discord._page.evaluate("() => {" + change + "}")
+        return watching
+    monkeypatch.setattr(discord, "_guard", guard)
+    error = outcome(discord.send, sam, "hello")
+    need(ran == ["Backspace"] and server.attempts == ["101:hello"])
+    assert discord._page.evaluate(f"{BOX}.textContent") == words
+    assert isinstance(error, Unconfirmed) and browser.LEFT in str(error)
+
+
+@needs_chrome
+@pytest.mark.parametrize("does, typed", [
+    ("nothing", "hello and more"),  # added to the text that Discord never took
+    ("takes it", "hello")])  # the same words again, by hand
+def test_discord_words_added_in_chrome_are_kept_and_never_make_a_lost_message_sent(opened, server, monkeypatch, does, typed):  # noqa: F811
+    discord, sam = opened("discord")  # noqa: F811
+    discord._page.evaluate(f"""() => {{ const box = {BOX}; box.onkeydown = e => {{ if (e.key !== 'Enter') return;
+        e.preventDefault(); if ('{does}' === 'takes it') box.textContent = ''; }}; }}""")
+    discord.confirm_timeout = 1
+    real, looks = discord._draft, []
+
+    def draft(box):
+        looks.append(held := real(box))
+        if len(looks) == 2:  # the first is before typing, the second after Enter
+            discord._page.evaluate(f"() => {{ {BOX}.textContent = '{typed}'; if ('{does}' === 'nothing') arrive('101', 'Jamie', 'hello'); }}")
+        return held
+    monkeypatch.setattr(discord, "_draft", draft)
+    assert isinstance(outcome(discord.send, sam, "hello"), Unconfirmed)
+    assert discord._page.evaluate(f"{BOX}.textContent") == typed
 
 
 # ---- 8: leaving Gmail while a big email is asked for again ----

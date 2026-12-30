@@ -79,6 +79,12 @@ the thread and the site. A job is one indivisible step, so a crash halfway throu
 - In a one-to-one Discord chat, the two people are never mixed up. If their names are equal, it refuses.
 - An Instagram sender is the name above the message, or else the username. If the name can be read in two ways, all of it is shown and it
   never counts as the user's. A chat named `You` is refused.
+- "Sent" is said of a Discord message only once as many equal ones have arrived as may still have been on their way, whatever
+  the computer's clock says. Without an equal one in doubt, a message that arrives in time is confirmed.
+- Discord's box is emptied only of the app's own text, in the chat it was typed in. Other words, another chat's draft and
+  what is written after Discord took the message stay (example tests in `tests/test_review8.py`, with the change at 3 moments).
+  If the app's text may be left in there, the first 200 characters of the error say so, also if the page stops answering at
+  any moment. On Instagram that last part holds only up to Enter.
 - `_same`: every typed character is shown, in order, and nothing else. It allows only for spacing, Markdown, a `/`
   after a bare site address, and how an emoji is written. `ORDINARY` lists the messages checked to confirm.
 
@@ -110,18 +116,9 @@ even if the event ended years ago, so such a calendar always says "Maybe free".
 A day is called empty only if every calendar was read, and events are listed in the order they happen, also in the hour that
 comes twice.
 
-## Broken: 5 kinds of counterexample
-| What happens | Example | Test |
-|---|---|---|
-| Someone else's message shows as **You** in an Instagram group | A group member named `You` | `test_instagram_friend_is_never_taken_for_the_user` |
-| "Sent" is said of a Discord message that hasn't arrived | Three equal messages in a row: the first is slow, the second shows only later, and its arrival confirms the third | `test_discord_never_takes_an_earlier_equal_message_for_this_one` |
-| Text stays in Discord's box unmentioned | Enter does nothing, and just then an earlier equal message is marked as failed | The same test |
-| Text stays in the site's box unmentioned | The page stops answering while a message is sent, on both sites | `test_text_left_in_the_box_is_mentioned_if_the_page_stops_answering` |
-| A Discord friend is listed under a wrong name, as a group | Their status is exactly `(group message)`. Sending to them is then refused | `test_a_status_that_is_only_the_end_of_a_label_is_not_part_of_the_name` |
-
-The row about someone else showing as **You** can't be fixed in the function under test: it gets the same input
-as for the user's own messages. The fix needs another clue from the page, or a refusal. Don't stop marking the user's
-own messages just to make the test pass.
+## Broken
+No counterexample is known right now. One expected failure is left, a limit and not a bug: a boundary only Python sees inside
+a file that is skipped (`tests/test_mail_slow.py`).
 
 ## Fixed since they were found
 Letters typed after Enter no longer join the message, and wrapped lines keep their indent.
@@ -142,7 +139,12 @@ of it differs from what is written, the reply is refused, and nobody is suggeste
 CSV files, nameless files, documents beside the text, and text in broken or very deep boxes are named under an email.
 A sender's name of quote marks no longer freezes the list, and raised cents no longer join a price. A 216 KB page no
 longer takes 200 MB of memory. A misspelled state before the country is no longer ignored, and a weather answer that
-isn't JSON is explained in plain words. Their tests now run as normal tests.
+isn't JSON is explained in plain words.
+On Discord, a third equal message is no longer called sent when the second arrives, a late message no longer keeps its words
+in doubt until the app closes, words typed in Chrome are neither deleted nor make a delivered message unconfirmed, and
+a friend whose status is `(group message)` keeps their name. Looking for a chat stops after 1,000, like listing them.
+A group member named `You` on Instagram is no longer the user, and text left in the box is mentioned on both sites, also if
+the page stops answering. Their tests now run as normal tests.
 
 ## Not covered
 - A number raised or set apart only by a page's style sheet, or by its size alone. It still joins the one before it.
@@ -152,7 +154,8 @@ isn't JSON is explained in plain words. Their tests now run as normal tests.
 - A key held down whose first repeat comes more than half a second after the press, as with the longest delay in the Mac's
   keyboard settings. That repeat looks like a new press.
 - A message the user sends by hand in Chrome or on a phone, with the same words as one the app couldn't confirm. The page
-  doesn't say which is which, so it can stand in for the app's own. On Instagram this lasts until the doubt is settled:
+  doesn't say which is which, so it can stand in for the app's own. On Discord, so can one from a group member with the
+  user's name. This lasts until the doubt is settled:
   every message with those words since the first unconfirmed one must show, neither more nor fewer than Enter was pressed.
 - Two faults in one Discord or Instagram run, calendars in the settings proofs, and link addresses in emails, which are
   never shown.
@@ -166,6 +169,10 @@ isn't JSON is explained in plain words. Their tests now run as normal tests.
 - An event from 2:30 to 3:30 AM on the night clocks go forward. It shows as 3:30 to 3:30, with no length.
 - A repeating event given in UTC, in a file with its own zone, keeps its clock time there when the clocks change.
 - Names that only look alike, such as Cyrillic letters or two people with the same name.
+- A Discord message whose Enter did nothing keeps its words in doubt until the app closes: later equal ones arrive but are
+  called unconfirmed. The app can't prove that Discord never took it.
+- If the user turns to another chat while Discord's box is being emptied, the text in that chat's box may be left selected.
+- Whether the real Discord empties its box for the two keys the app presses, and lets the page's own check stop them.
 - The browser steps of `send` and `open_chat`, which only the fixture page tests check.
 - Whether Discord or Instagram treat other text as a command, such as an invisible character before `/`.
 - Two copies of the app running at once, and the gap between a site accepting a message and a crash.
@@ -214,6 +221,10 @@ and `_` inside a word), and all nine are now caught.
 
 On 2026-12-30, 17 breaks were made the same way in the fixes to weather.py, cal.py, config.py, cli.py and chat.py that
 `tests/test_review9.py` covers. All were caught.
+
+On 2026-12-30, 16 breaks were made in the new Discord sending, clearing and list code and the shared code in `browser.py`.
+14 were caught at once. A test was added for one (the note about text left in the box being cut off) and an example for the
+other (a doubt settled by a late failure). All 16 are now caught.
 
 ## Running
 `pytest tests/test_properties.py` uses the same examples each time. `PROPERTY_SEARCH=20 pytest -n 6

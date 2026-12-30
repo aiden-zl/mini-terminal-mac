@@ -65,13 +65,23 @@ function open_(id, name) {
   shown = id;
   report('/seen', id);
   main = add(document.body, 'main');
-  add(add(add(main, 'div', {role: 'button', tabindex: 0, 'aria-label': 'Open the details pane of the chat'}), 'h2', {dir: 'auto'}),
+  if (mode.startsWith('direct')) {  // a guess at a chat with one person: a link to them, and nothing that says it is a name
+    add(add(main, 'a', {href: `/${username(name)}/`, 'aria-label': 'Open the profile page of ' + username(name)}), 'img', {alt: ''});
+    const link = add(main, 'a', {href: `/${username(name)}/`});
+    if (mode !== 'direct-nameless') add(link, 'span', {dir: 'auto'}, name);
+    add(link, 'span', {dir: 'auto'}, 'Active 5m ago');
+  } else add(add(add(main, 'div', {role: 'button', tabindex: 0, 'aria-label': 'Open the details pane of the chat'}), 'h2', {dir: 'auto'}),
       'span', {title: name}, name);
   const all = add(add(main, 'div', {class: 'area'}), 'div'), pane = add(all, 'div', {class: 'pane'});
   const below = add(all, 'span', {dir: 'auto'}, 'Seen by Sam Lee');
   (history_[id] || [[name + ' sent', 'hey']]).forEach(m => message(pane, m));
   const box = add(main, 'div', {role: 'textbox', 'aria-placeholder': 'Message...', contenteditable: 'true'});
   if (mode === 'draft') box.textContent = 'half a thou';
+  if (mode === 'editor') box.addEventListener('input', () => {  // like Lexical, it draws its paragraphs anew a moment later
+    const text = box.textContent;
+    box.replaceChildren();
+    setTimeout(() => add(add(box, 'p', {dir: 'auto'}), text ? 'span' : 'br', text ? {'data-lexical-text': 'true'} : {}, text), 60);
+  });
   if (mode === 'autocorrect') box.addEventListener('input', () => { box.textContent += '!'; });
   box.addEventListener('keydown', async e => {
     if (e.key !== 'Enter') return;
@@ -117,7 +127,7 @@ function inbox() {
   }
   const list = add(document.body, 'div', {
     role: 'navigation', 'aria-label': mode === 'relabelled' ? 'Conversations' : 'Thread list'});
-  add(add(list, 'div', {role: 'button', tabindex: 0}), 'h2', {}, 'my.account');
+  add(add(list, 'div', {role: 'button', tabindex: 0}), 'h2', {}, 'me.myself');
   add(add(list, 'div', {role: 'button', tabindex: 0}), 'svg', {role: 'img', 'aria-label': 'New message'});
   const note = add(add(add(list, 'ul'), 'li'), 'div', {role: 'button', tabindex: 0});  // a friend's note, not a chat
   add(note, 'span', {}, 'listening to something'); add(note, 'span', {dir: 'auto'}, 'Noah Notes');

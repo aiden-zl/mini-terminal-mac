@@ -778,7 +778,7 @@ def test_a_name_cannot_imitate_the_user_or_the_app(name):
 
 
 def instagram_message(name, did="sent"):
-    row = {"heads": [f"{name} {did}"], "body": "hi", "date": "", "rest": ""}
+    row = {"heads": [f"{name} {did}"], "mine": False, "body": "hi", "date": "", "rest": ""}
     return instagram.Instagram()._messages({"messages": [row]})[0]
 
 
@@ -793,8 +793,7 @@ def test_instagram_sender_is_the_heading_name(name):
 
 
 @pytest.mark.parametrize("name", [
-    # A chat with someone named You is refused (see test_instagram.py), but a group can have such a member.
-    pytest.param("You", marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="a group member's heading is the same as the user's own")),
+    "You",  # a chat with one such person is refused (see test_instagram.py), but a group can have such a member
     "You replied to Sam", "You replied to Sam sent"])
 def test_instagram_friend_is_never_taken_for_the_user(name):
     assert not instagram_message(name).mine
@@ -803,7 +802,7 @@ def test_instagram_friend_is_never_taken_for_the_user(name):
 
 @pytest.mark.parametrize("did", ["sent", "replied to Sam Lee", "replied to you", "replied to You Jin"])
 def test_instagram_still_knows_the_users_own_messages(did):
-    page = {"messages": [{"heads": [f"You {did}"], "body": "hi", "date": "", "rest": ""}]}
+    page = {"messages": [{"heads": [f"You {did}"], "mine": True, "body": "hi", "date": "", "rest": ""}]}
     ig = instagram.Instagram()
     assert ig._messages(page) == [Message("You", "hi", True)]
     assert ig._count(page, "hi") == 1

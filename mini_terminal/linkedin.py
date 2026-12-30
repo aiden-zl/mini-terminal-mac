@@ -127,6 +127,6 @@ class LinkedIn(instagram.Instagram):
                 text += " [not delivered]"
             found.append(Message("You" if mine else who, text, mine, when))
         # If the mark for other people's messages is ever renamed, theirs would all look like the user's.
-        if len(mine_named) > 1 or mine_named & (others_named | set(page["panes"])):
+        if len(mine_named) > 1 or mine_named & others_named or any(name in pane for name in mine_named for pane in page["panes"]):
             raise self._odd("messages that may not be yours")
         return found

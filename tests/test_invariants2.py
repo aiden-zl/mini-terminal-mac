@@ -201,7 +201,7 @@ class World:
                                "unread": c == "102", "y": 72 * i} for i, c in enumerate(PEOPLE)],
                     "list": None, "more": False,  # short enough not to scroll
                     "panes": [self.name(chat)] if chat else [],
-                    "messages": [{"heads": [head], "body": text, "date": "", "rest": "", "later": i > self.mark}
+                    "messages": [{"heads": [head], "body": text, "date": "", "rest": "", "mine": i > 0, "later": i > self.mark}
                                  for i, (head, (_, _, text)) in
                                  enumerate(zip(heads, self.messages(chat) if chat else []))],
                     "composers": [self.boxes[chat]] if chat else []}

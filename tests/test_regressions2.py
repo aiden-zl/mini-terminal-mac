@@ -767,14 +767,15 @@ class DiscordPage(Discord):
                                      locator=lambda css: SimpleNamespace(filter=lambda **k: SimpleNamespace(count=lambda: 0)))
         self._open = Chat("5", "Trip")
         self.box = SimpleNamespace(element_handle=lambda: self.box, count=lambda: 1, click=lambda: None,
-                                   evaluate=lambda js: [self.typed, "label"], press=lambda key: setattr(self, "typed", ""))
-        for name in ("_check", "_check_open", "_guard"):
+                                   evaluate=lambda js: [self.typed, "label"], press=lambda key: key == "Backspace" and setattr(self, "typed", ""))
+        for name in ("_check", "_check_open"):
             setattr(self, name, lambda *a: None)
+        self._guard = lambda *a: SimpleNamespace(evaluate=lambda js: None)
         self._composer, self._draft = lambda chat: self.box, lambda box: self.typed
 
     def add(self, text, state, own=True):
-        self.ids += 1
-        row = SimpleNamespace(id=self.ids << 22 | (state != "sending"), text=text.replace("*", ""), state=state, own=own)
+        self.ids += 1  # this computer's clock, which numbers a message on its way, is far ahead of Discord's
+        row = SimpleNamespace(id=self.ids + 1000 * (state == "sending") << 22 | (state != "sending"), text=text.replace("*", ""), state=state, own=own)
         self.rows.append(row)
         return row
 
@@ -820,7 +821,7 @@ class InstagramPage(Instagram):
         last = next((i for i, r in enumerate(self.rows) if r is self._last), -1)
         return {"url": self.url.replace("inbox", "t/5"), "dialog": None, "lists": 1, "chats": [], "last": last,
                 "panes": ["Trip"], "composers": [self.typed],
-                "messages": [{"heads": [r.who], "body": r.text, "date": "", "rest": r.rest, "later": -1 < last < i}
+                "messages": [{"heads": [r.who], "mine": r.who == "You sent", "body": r.text, "date": "", "rest": r.rest, "later": -1 < last < i}
                              for i, r in enumerate(self.rows)]}
 
     def _enter(self, box, guard):
@@ -846,16 +847,14 @@ class InstagramPage(Instagram):
 @example([("ok", (True, 3, 3.2, "sent"), 0, ""), ("ok", (False, 0, 0, ""), 0, "")])
 @example([("ok", (True, 5, 5.2, "sent"), 0, "gone"), ("ok", (True, 99, 99, "sent"), 0, "")])
 @example([("ok", (True, 0, 1, "quietly failed"), 0, "")])
+@example([("ok", (True, 0, 3, "sent"), 0, ""), ("ok", (True, 0, 3, "sent"), 0, "namesake"), ("ok", (True, 3, 3.2, "sent"), 0, "")])
+@example([("ok", (True, 3, 3.2, "failed"), 4, ""), ("ok", (True, 0, 0.3, "sent"), 0, "")])
 @given(SENDS)
 def test_sent_is_only_said_once_this_very_message_arrived(kind, sends):
-    """Equal messages may still be on their way, or come from a namesake or from far up the chat. Discord is taken to
-    show a message at once when Enter worked, or else nobody else with that name writes the same meanwhile.
+    """Equal messages may still be on their way, or come from a namesake or from far up the chat. On Discord, nobody else
+    with that name is taken to write the same once a message has left no trace: the page couldn't tell which is which.
+    Without an equal message still in doubt, one that arrives in time is confirmed.
     """
-    if kind is DiscordPage:  # the counterexamples below
-        equal = {words: [fate for text, fate, *_ in sends if text.strip("*") == words] for words in ("ok", sends[0][0].strip("*"))}
-        assume(not any(works and shows for fates in equal.values() for works, shows, *_ in fates[1:-1]))
-        assume(not any(how == "failed" and shows and not all(f[0] for f in fates[i + 1:])
-                       for fates in equal.values() for i, (_, shows, _, how) in enumerate(fates)))
     send_all(kind, sends)
 
 
@@ -864,7 +863,6 @@ def test_sent_is_only_said_once_this_very_message_arrived(kind, sends):
                  id="the third of three equal messages is called sent when the second arrives"),
     pytest.param([("ok", (True, 3, 3.2, "failed"), 0, ""), ("ok", (False, 0, 0, ""), 0, "")],
                  id="text stays in the box unmentioned when an earlier equal message fails")])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="an earlier message's trace on the page is taken for this one's")
 def test_discord_never_takes_an_earlier_equal_message_for_this_one(sends):
     send_all(DiscordPage, sends)
 
@@ -872,11 +870,15 @@ def test_discord_never_takes_an_earlier_equal_message_for_this_one(sends):
 def send_all(kind, sends):
     clock = Clock()
     with patch.object(discord_dm, "time", clock), patch.object(instagram, "time", clock):
-        page = kind(clock)
+        page, fates, others = kind(clock), [], 0
         for i, (text, fate, pause, noise) in enumerate(sends):
             works, shows, _, how = fate
             page.typed, mine, presses = "", {"state": "none"}, []
-            if noise and not (noise == "namesake" and (shows or not works)):
+            equal = [state for words, state in fates if words == text.strip("*")]
+            fates.append((text.strip("*"), mine))
+            unseen = shows or not works or any(state["state"] == "none" for state in equal)
+            if noise and not (noise == "namesake" and unseen):
+                others += noise == "namesake"
                 clock.after(0.5, lambda noise=noise, text=text: page.other(noise, text.replace("*", "") if kind is DiscordPage else text))
 
             def pressed(typed, mine=mine, fate=fate):
@@ -888,15 +890,18 @@ def send_all(kind, sends):
                     def show():
                         row = page.add(typed, "" if kind is InstagramPage and how.startswith("quietly") else "sending")
                         clock.after(settles - shows, lambda: (page.settle(row, how), mine.update(state=how)))
+                        mine.update(state="shown")
                     clock.after(shows, show) if shows else show()
-            page.pressed = pressed
+            page.pressed, was = pressed, [dict(state) for state in equal]
             try:
                 page.send(Chat("5", "Trip"), text)
                 assert mine["state"] == "sent", "said to be sent"
             except Unconfirmed as e:
-                assert i or noise or (fate[:3], how) != ((True, 0, 0.3), "sent"), f"it had arrived: {e}"
+                sure = not equal if kind is InstagramPage else all(state["state"] in ("sent", "failed") for state in was)
+                assert not sure or (others if kind is DiscordPage else any(s[3] for s in sends)) or (fate[:3], how) != ((True, 0, 0.3), "sent"), f"it had arrived: {e}"
             assert presses == [text] and page.typed == ""
-            clock.wait(pause * 1000)
+            for _ in range(pause * 10):  # in steps, as what happens may lead to more
+                clock.wait(100)
 
 
 @pytest.mark.parametrize("site", ["discord", "instagram"])
@@ -935,20 +940,58 @@ def test_text_left_in_the_chats_box_is_mentioned_and_a_refusal_is_the_last_load(
                 refused += 1
 
 
-@pytest.mark.parametrize("site", ["discord", "instagram"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="the look at the page before saying so fails too, and its error is given instead")
-def test_text_left_in_the_box_is_mentioned_if_the_page_stops_answering(site, tmp_path):
+@pytest.mark.parametrize("site, late", [("discord", False), ("discord", True), ("instagram", False), ("instagram", True)])
+def test_text_left_in_the_box_is_mentioned_if_the_page_stops_answering(site, late, tmp_path):
+    """At every use of the page after typing, up to Enter or (late) after it, also if Enter does nothing."""
     with standing_in(tmp_path) as make:
-        world, backend = make(site)
-        play(world, backend, ("open Sam", "send"))  # to see when Enter is pressed
-        at = world.log.index("press")
-        world, backend = make(site)
-        backend.open_chat(SAM)
-        world.fault, world.fault_at = "dead", at
-        with pytest.raises((NotSent, Unconfirmed)) as said:
-            backend.send(SAM, TEXT)
-    assert world.is_open and world.boxes["101"] == TEXT
-    assert browser.LEFT in str(said.value)
+        for enter_works in (True, False):
+            def opened():
+                world, backend = make(site)
+                backend.open_chat(SAM)
+                if not enter_works:
+                    world.key = lambda key, chat, real=world.key: key == "Enter" or real(key, chat)
+                return world, backend
+            world, backend = opened()
+            with suppress(Unconfirmed):
+                backend.send(SAM, TEXT)
+            typed, enter = world.log.index("type" if site == "discord" else "fill"), world.log.index("press")
+            ats = range(enter + 1, world.touches) if late else range(typed + 1, enter + 1)
+            left = 0
+            for at in ats:
+                world, backend = opened()
+                world.fault, world.fault_at = "dead", at
+                with pytest.raises((NotSent, Unconfirmed)) as said:
+                    backend.send(SAM, TEXT)
+                assert world.is_open
+                if world.boxes["101"]:
+                    left += 1
+                    assert browser.LEFT in str(said.value)[:200], (enter_works, at, world.log[-5:])
+            assert left or late and enter_works
+
+
+@pytest.mark.parametrize("why", ["short", ("a long reason " * 12).strip()])
+def test_the_reason_never_pushes_text_left_behind_off_the_screen(why):
+    """The status line cuts an error after 200 characters."""
+    with pytest.raises(Unconfirmed) as said, Discord("http://127.0.0.1:9")._typing(lambda: False, Unconfirmed):
+        raise RuntimeError(why)
+    assert browser.LEFT in str(said.value)[:200] and why in str(said.value)
+
+
+def test_a_list_that_never_ends_does_not_hold_the_app(tmp_path):
+    """Listing stops after 1000 chats. So must looking for one that isn't near the visible part."""
+    with standing_in(tmp_path) as make:
+        world, d = make("discord")
+        d.chats()
+        ids = itertools.count(1000)
+
+        def rows():
+            assert (n := next(ids)) < 1000 + 3 * discord_dm.CHAT_LIMIT, "it never stops"
+            return [Chat(str(n), f"Friend {n}")]
+        d._sidebar = rows
+        assert len(d.chats()) == discord_dm.CHAT_LIMIT
+        world.show("home")
+        with pytest.raises(RuntimeError, match="didn't appear"):
+            d.open_chat(Chat("9", "Someone far down"))
 
 
 def test_one_request_loads_at_most_one_page(tmp_path):
@@ -978,7 +1021,6 @@ def test_one_request_loads_at_most_one_page(tmp_path):
 def test_whether_a_chat_is_a_group_is_only_said_when_certain(name, kind, status, drawn):
     """A status may look like the end of a label, and a group's name like another chat's label."""
     name, status = "Sam" + "".join(name), "".join(status).strip(" ,")
-    assume(not status.startswith(("(direct message)", "(group message)")))  # the counterexample below
     label = f"{name} ({kind} message)" + (f", {status}" if status else "")
     shown = {"whole": f"\n{name}\n{status}", "cut": f"\n{name[:5]}\u2026\n", "nothing": ""}[drawn]
     found = listed(label, shown)
@@ -989,7 +1031,6 @@ def test_whether_a_chat_is_a_group_is_only_said_when_certain(name, kind, status,
 
 
 @pytest.mark.parametrize("status", ["(group message)", "(direct message)"])
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="without a space before the bracket, the shorter name isn't tried")
 def test_a_status_that_is_only_the_end_of_a_label_is_not_part_of_the_name(status):
     found = listed(f"Sam Lee (direct message), {status}", f"\nSam Lee\n{status}")
     assert (found.name, found.group) == ("Sam Lee", False)

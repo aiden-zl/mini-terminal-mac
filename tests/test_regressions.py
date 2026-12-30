@@ -1089,7 +1089,7 @@ def test_a_symbol_does_not_excuse_missing_letters(parts, data):
                           st.sampled_from(["", "hi"]), st.sampled_from(["", "Monday"]),
                           st.sampled_from(["", "Seen", "Failed to send", "Sending"])), max_size=5))
 def test_an_instagram_message_is_shown_or_the_chat_refused(rows):
-    page = {"messages": [dict(zip(("heads", "body", "date", "rest"), r)) for r in rows]}
+    page = {"messages": [dict(zip(("heads", "body", "date", "rest"), r), mine=r[0] == ["You sent"]) for r in rows]}
     messages = [r for r in rows if not (r[2] and not r[0] and not r[1])]  # the others only separate days
     clear = all(len(r[0]) == 1 and r[0] != ["odd"] for r in messages)
     try:

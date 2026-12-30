@@ -62,7 +62,7 @@ def shared(site, tmp_path_factory):
 @pytest.fixture
 def discord(shared, site):
     site.mode, site.friends = "", 3  # few enough that the list needs no scrolling
-    shared._stopped, shared._open, shared._direct, shared._doubtful = "", None, set(), set()
+    shared._stopped, shared._open, shared._direct, shared._doubtful, shared._known = "", None, set(), {}, set()
     shared.timeout = shared.confirm_timeout = TIMEOUT
     if shared._page:
         shared._page.goto("about:blank")

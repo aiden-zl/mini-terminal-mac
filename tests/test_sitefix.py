@@ -87,9 +87,10 @@ def test_enter_never_reaches_a_box_that_changed(opened, server, monkeypatch, sit
     backend._page.wait_for_timeout(100)
     assert server.attempts == []
     assert isinstance(error, NotSent if moment == "before the last check" else Unconfirmed)
-    if box and not (change.startswith("the same chat") and moment == "before the last check"):  # that box is tidied
+    # Discord's box is emptied only of the app's own text. Instagram's, before Enter, of whatever is in it.
+    tidied = site == "instagram" and moment == "before the last check" and change == "the same chat, with other words in the box"
+    if box and not (site == "instagram" and change.startswith("the same chat") and moment == "before the last check"):
         assert backend._page.locator("[role=textbox]").inner_text() == "my draft"
-    tidied = moment == "before the last check" and change == "the same chat, with other words in the box"
     assert (browser.LEFT in str(error)) != tidied
     assert len(str(error)) <= 200  # the screen cuts longer ones
 
@@ -339,8 +340,8 @@ def test_instagram_a_doubt_stays_if_the_row_it_counts_from_changes_meanwhile(dou
 def test_instagram_a_doubt_stays_once_the_place_it_counts_from_is_lost(doubt, change):
     ig, sam = doubt()
     if change == "the row says something else":  # so it was used again for another message
-        ig._page.evaluate("[...document.querySelectorAll('.message')].at(-2).querySelector('img').replaceWith('hi')")
-        ig._page.evaluate("""() => { const row = [...document.querySelectorAll('.message')].at(-2); row.classList.add('mine');
+        ig._page.evaluate("[...document.querySelectorAll('.message')].at(-2).querySelector('[role=article] img').replaceWith('hi')")
+        ig._page.evaluate("""() => { const row = [...document.querySelectorAll('.message')].at(-2); row.classList.add('mine'); row.querySelector('a').remove();
             row.querySelector('[aria-label^=React]').setAttribute('aria-label', 'React to message from me.myself'); }""")
     else:
         if change == "Chrome was closed":
@@ -375,7 +376,7 @@ def test_instagram_a_quick_answer_does_not_hide_the_confirmation(opened, server)
     ("Sending flowers? Read this", True), ("How we failed and tried again", True), ("The email that was not sent", True),
     ("Failed states of the world", True)])
 def test_instagram_only_the_sites_own_words_mean_not_delivered(rest, arrived):
-    page = {"messages": [{"heads": ["You sent"], "body": "x.com/a", "date": "", "rest": rest}]}
+    page = {"messages": [{"heads": ["You sent"], "mine": True, "body": "x.com/a", "date": "", "rest": rest}]}
     ig = Instagram("http://127.0.0.1:9/direct/inbox/")
     assert ig._count(page, "x.com/a") == arrived and ("[not delivered]" in ig._messages(page)[0].text) != arrived
 
@@ -384,7 +385,7 @@ def test_instagram_only_the_sites_own_words_mean_not_delivered(rest, arrived):
     ("Failed to send", False), ("Oops, that failed", False), ("Problem with this message", False), ("Unable to send", False),
     ("Undelivered", False), ("It wasn't delivered", False), ("", True), ("Seen", True), ("Delivered", True), ("Sent 5m ago", True)])
 def test_instagram_doubtful_words_beside_a_message_without_a_link_leave_it_unconfirmed(rest, arrived):
-    page = {"messages": [{"heads": ["You sent"], "body": "hi", "date": "", "rest": rest}]}
+    page = {"messages": [{"heads": ["You sent"], "mine": True, "body": "hi", "date": "", "rest": rest}]}
     assert Instagram("http://127.0.0.1:9/direct/inbox/")._count(page, "hi") == arrived
 
 
