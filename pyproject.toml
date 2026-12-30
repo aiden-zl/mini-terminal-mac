@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "mini-terminal"
 version = "0.1.0"
 description = "Email, calendar, weather and DMs in one terminal"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
   "textual>=8.2.8,<8.3",  # app.py replaces some of its internals

@@ -185,3 +185,7 @@ pseudo-terminal. To try the app by hand with fake data:
 ```
 MINI_TERMINAL_HOME=$(mktemp -d) .venv/bin/python tests/fake_mt.py
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE). The libraries it installs have their own licenses.
