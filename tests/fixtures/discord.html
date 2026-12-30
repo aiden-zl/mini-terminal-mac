@@ -1,0 +1,169 @@
+<!doctype html>
+<!-- A made-up stand-in for Discord's DM page. Its structure is a guess, not a copy. -->
+<html lang="en"><meta charset="utf-8"><title>Fixture</title>
+<style>
+  body { margin: 0; display: flex; height: 600px; font: 14px sans-serif }
+  nav { width: 240px } #scroller { height: 300px; overflow: auto; position: relative }
+  #scroller a { position: absolute; height: 30px; display: block }
+  main { flex: 1 } #log { height: 400px; overflow: auto }
+  [role=textbox] { min-height: 20px; border: 1px solid }
+</style>
+<body>
+<nav aria-label="Private channels">
+  <a href="/channels/@me" id="friends">Friends</a>
+  <div id="scroller"><ul aria-label="Direct Messages" id="dms" style="margin:0;padding:0"></ul></div>
+  <section aria-label="User area" id="me">
+    <div role="img"></div><div>Jamie</div><div>Online</div>
+  </section>
+</nav>
+<main id="main"></main>
+<script>
+const MODE = "__MODE__";
+window.presses = 0;
+// Reported to the server, so tests can still see it after Chrome has closed.
+const report = (what, body) => fetch(what, {method: "POST", body}).catch(() => {});
+const CHATS = [["101", "unread, Sam Lee (direct message), Offline", "Sam Lee"],
+  ["102", "Trip, July (group message), 3 Members", "Trip, July"], ["103", "Newbie (direct message)", "Newbie"]];
+for (let i = 0; i < (Number("__FRIENDS__") || 37); i++) CHATS.push([String(200 + i), `Friend ${i} (direct message)`, `Friend ${i}`]);
+if (MODE === "bad-label") CHATS[0][1] = "Sam Lee, Direktnachricht";
+if (MODE === "no-dms") CHATS.length = 0;
+
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...kids);
+  return e;
+};
+// Like the real list, only rows near the visible part exist.
+const scroller = document.getElementById("scroller"), dms = document.getElementById("dms");
+dms.style.height = CHATS.length * 30 + "px";
+let drawn = -1;
+function drawList() {
+  const first = Math.max(0, Math.floor(scroller.scrollTop / 30) - 2);
+  if (first === drawn) return;  // replacing a row while it is being clicked would lose the click
+  drawn = first;
+  dms.replaceChildren(...CHATS.slice(first, first + 14).map(([id, label, name], i) => {
+    const a = el("a", {href: `/channels/@me/${id}`, "aria-label": label}, name);
+    a.style.top = (first + i) * 30 + "px";
+    a.onclick = e => { e.preventDefault(); history.pushState({}, "", a.href); setTimeout(route, 50); };
+    return el("li", {}, a);
+  }));
+}
+scroller.onscroll = drawList;
+const friends = document.getElementById("friends");
+if (MODE === "no-friends") friends.remove();
+friends.onclick = e => {
+  e.preventDefault();
+  if (MODE.startsWith("lands-always")) return;
+  history.pushState({}, "", "/channels/@me");
+  setTimeout(route, 50);
+};
+// Someone writes: the open chat shows it, and so marks it seen.
+window.arrive = (cid, author, text) => {
+  if (location.pathname !== `/channels/@me/${cid}`) return;
+  document.getElementById("log").append(row(cid, real(clock++), {author, text}));
+  report("/seen", cid);
+};
+
+const real = n => String((BigInt(n) << 22n) + 12345n);
+let clock = 1000000;
+function row(cid, mid, {author, text = "", html, group, media, reply, system, cls = ""}) {
+  const li = el("li", {id: `chat-messages-${cid}-${mid}`, class: cls});
+  if (system) { li.append(el("div", {role: "article"}, system)); return li; }
+  const art = el("div", {role: "article", "aria-labelledby": `message-username-${group || mid} message-content-${mid}`});
+  if (reply) art.append(el("div", {id: `message-reply-context-${mid}`},
+    el("span", {role: "button"}, reply[0]), el("div", {id: `message-content-${reply[1]}`}, reply[2])));
+  if (author) art.append(el("h3", {}, el("span", {id: `message-username-${mid}`},
+    el("span", {role: "button"}, author), el("span", {}, "TAG"))));
+  art.append(el("time", {id: `message-timestamp-${mid}`, datetime: "2026-12-25T18:00:00.000Z"}, "10:00"));
+  const content = el("div", {id: `message-content-${mid}`}, text);
+  if (html) content.innerHTML = html;
+  const extra = el("div", {id: `message-accessories-${mid}`});
+  if (media) extra.append(el("img", {alt: "Image"}));
+  extra.append(el("div", {id: `message-reactions-${mid}`}, el("img", {alt: "👍"})));
+  art.append(content, extra);
+  li.append(art);
+  return li;
+}
+function markdown(t) {
+  const safe = t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/:\)/g, '<img alt="🙂">');
+}
+function rowsFor(cid) {
+  const a = real(1), b = real(2), c = real(3), d = real(4), e = real(5), f = real(6), g = real(7);
+  if (cid === "101") return [
+    row(cid, a, {author: "Sam Lee", text: "Hi"}),
+    // With no-ref the grouped row has nothing pointing at its author, only its position.
+    row(cid, b, {html: "<span>how are you </span><img alt=\"🙂\">", group: MODE === "no-ref" ? b : a}),
+    row(cid, c, {author: "Jamie", text: "ok", reply: ["Sam Lee", a, "Hi"]}),
+    row(cid, d, {media: true, group: c}),
+    row(cid, e, {system: "Sam Lee started a call."}),
+    row(cid, f, {author: "Sam Lee", html: "line one<br>line two\u001b[31m"}),
+    row(cid, g, {author: "Jamie", text: "same"})];
+  if (cid === "102") return [row(cid, a, {author: "Kim", text: "hey"}), row(cid, b, {author: "Lou", text: "yo"})];
+  return [];
+}
+function route() {
+  const cid = location.pathname.split("/")[3], main = document.getElementById("main");
+  main.replaceChildren();
+  if (!cid) return;
+  report("/seen", cid);
+  const name = (CHATS.find(c => c[0] === cid) || [])[2] || "?";
+  let rows = rowsFor(cid);
+  // The chat list shows a nickname, but the messages show another name.
+  if (MODE === "nickname") rows = rows.concat(row(cid, real(8), {author: "Samantha", text: "me too"}));
+  if (MODE === "nickname-same") {
+    rows = [row(cid, real(1), {author: "Jamie", text: "I'm not you"})];
+  }
+  if (MODE === "group-namesake") rows.push(row(cid, real(8), {author: "Jamie", text: "another Jamie"}));
+  if (MODE === "no-author") rows = [row(cid, real(1), {text: "who said this", group: "9"})];
+  if (MODE === "foreign") rows.push(...rowsFor("102"));
+  if (MODE === "nameless") document.getElementById("me").replaceChildren();
+  if (MODE === "renamed") document.getElementById("me").innerHTML = "<div>Someone Else</div>";
+  if (MODE === "namesake") document.getElementById("me").innerHTML = "<div>Sam Lee</div>";
+  if (MODE === "id-only") rows.push(el("li", {id: "chat-messages-7"}, "old style"));
+  const log = el("ol", {id: "log"}, ...rows);
+  if (!rows.length) log.append(el("h3", {}, `This is the beginning of your direct message history with ${name}.`));
+  main.append(log);
+  if (MODE === "old-view") {
+    const jump = el("button", {}, "Jump To Present");
+    jump.onclick = () => { log.append(row(cid, real(8), {author: "Sam Lee", text: "newest"})); jump.remove(); };
+    main.append(jump);
+  }
+  if (MODE === "no-composer") return;
+  const label = MODE === "wrong-composer" ? "Message @Someone Else" : `Message ${cid === "102" ? "" : "@"}${name}`;
+  const box = el("div", {role: "textbox", contenteditable: "true", "aria-label": label});
+  if (MODE === "draft") box.textContent = "half written";
+  const list = el("div", {role: "listbox"}, "Sam");
+  box.oninput = () => { if (/[@:]\w+$/.test(box.textContent)) main.append(list); else list.remove(); };
+  box.onkeydown = e => {
+    if (e.key === "Escape" && MODE !== "sticky-list") list.remove();
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    window.presses++;
+    report("/attempt", `${cid}:${box.textContent}`);
+    if (list.isConnected) { box.textContent += " PICKED"; return; }
+    if (MODE === "swallow") return;
+    const text = box.textContent, options = {author: "Jamie", html: markdown(text), media: MODE === "preview"};
+    box.textContent = "";
+    if (MODE === "captcha") { main.append(el("div", {role: "dialog"}, "Are you human?")); return; }
+    if (MODE === "other") { log.append(row(cid, real(clock++), {author: "Jamie", text: "from my phone"})); return; }
+    if (MODE === "theirs") { log.append(row(cid, real(clock++), {author: "Sam Lee", text})); return; }
+    // Drawn at once with a clock-made id, then replaced when the server answers.
+    const early = row(cid, String(BigInt(clock++) << 22n), {...options, cls: MODE === "unmarked" ? "" : "x_isSending_1"});
+    log.append(early);
+    if (MODE === "never" || MODE === "unmarked") return;
+    if (MODE === "slow") { setTimeout(() => early.replaceWith(row(cid, real(clock++), options)), 1500); return; }
+    setTimeout(() => early.replaceWith(row(cid, real(clock++), {...options, cls: MODE === "fail" ? "x_isFailed_1" : ""})), 250);
+  };
+  main.append(box);
+}
+if (MODE === "lands" && !sessionStorage.landed || MODE === "lands-always") {
+  sessionStorage.landed = "yes";
+  history.replaceState({}, "", "/channels/@me/101");
+}
+if (MODE === "login") history.replaceState({}, "", "/login?redirect_to=x");
+if (MODE === "captcha-page") document.getElementById("main").append(el("iframe", {title: "Widget containing a hCaptcha"}));
+else if (MODE === "blank") document.body.replaceChildren();
+else setTimeout(() => { drawList(); route(); }, 50);
+</script>

@@ -1,0 +1,95 @@
+<!doctype html>
+<!-- A made-up stand-in for LinkedIn's messages page. Its structure is a guess; every name is fake.
+     ?mode= picks a scenario. Every message sent is reported to the server at /attempt. -->
+<html lang="en"><meta charset="utf-8"><title>Fixture messages</title>
+<style>
+  body, #inside { display: flex; margin: 0 } li, li a { display: block; width: 300px; padding: 6px } .hidden { position: absolute; clip: rect(0 0 0 0) }
+  [role=textbox] { border: 1px solid; min-height: 20px; width: 300px } p { margin: 0; white-space: pre-wrap }
+</style>
+<body><script>
+const mode = new URLSearchParams(location.search).get('mode') || '';
+let root = document.body;
+if (mode.startsWith('sealed')) {
+  const host = document.createElement('div'); host.id = 'interop-outlet'; document.body.append(host);
+  root = document.createElement('div'); root.id = 'inside'; host.attachShadow({mode: 'open'}).append(root);
+}
+const add = (up, tag, cls = '', text = '', attrs = {}) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.textContent = text; up.append(e); return e;
+};
+const report = (what, body) => fetch(what, {method: 'POST', body}).catch(() => {});
+const chats = [['2-aa', 'Sam Lee', 'Sam: See you there', true, ''], ['2-bb', 'Ana Ruiz, Bo Chen', 'Bo: ok', false, ''],
+  ['2-cc', 'Rita Recruiter', 'A role for you', false, 'InMail'], ['2-dd', 'Acme Degrees', 'Study now', false, 'Sponsored']];
+if (mode === 'duplicate') chats.push(['2-ee', 'Sam Lee', 'other Sam', false, '']);
+// [sender or '' if the same person goes on, mine, text, day]
+const said = {
+  '2-aa': [['Sam Lee', false, 'Free Thursday? 🎉', 'Monday'], ['', false, 'Lunch?'], ['Me Myself', true, 'ok', 'Today'], ['', true, 'See you there'],
+           ['Sam Lee', false, null]],
+  '2-bb': [['Ana Ruiz', false, 'hi'], [null, false, 'Bo Chen joined the conversation'], ['Bo Chen', false, 'ok']],
+  '2-cc': [['Rita Recruiter', false, 'A role for you']], '2-dd': [['Acme Degrees', false, 'Study now']], '2-ee': [['Sam Lee', false, 'other Sam']]};
+let main, shown = null;
+function message(list, [who, mine, text, day]) {
+  const li = add(list, 'li', 'msg-s-message-list__event');
+  if (day) add(li, 'time', 'msg-s-message-list__time-heading', day);
+  if (who === null) { add(li, 'p', '', text); return li; }
+  const item = add(li, 'div', 'msg-s-event-listitem' + (mine || mode === 'renamed' ? '' : ' msg-s-event-listitem--other'));
+  if (who && mode !== 'nosender') {
+    const meta = add(item, 'div', 'msg-s-message-group__meta');
+    add(meta, 'span', 'msg-s-message-group__name', who); add(meta, 'time', 'msg-s-message-group__timestamp', '5:02 PM');
+  }
+  if (text === null) add(item, 'img', '', '', {alt: 'Photo'}); else add(item, 'p', 'msg-s-event-listitem__body', text);
+  return li;
+}
+window.arrive = (id, who, text) => { if (shown === id) { message(main.querySelector('ul'), [who, false, text]); report('/seen', id); } };
+function open_(id, name, kind) {
+  main?.remove(); shown = id; report('/seen', id);
+  main = add(root, 'main');
+  add(main, 'h2', 'msg-entity-lockup__entity-title', name);
+  const list = add(main, 'ul', 'msg-s-message-list-content');
+  said[id].forEach(m => message(list, m));
+  if (kind === 'Sponsored') return;
+  const box = add(main, 'div', 'msg-form__contenteditable', '', {role: 'textbox', contenteditable: 'true', 'aria-label': 'Write a message…'});
+  box.append(document.createElement('p')); box.firstChild.append(document.createElement('br'));
+  if (mode === 'draft') box.textContent = 'half a thou';
+  if (mode === 'button') add(main, 'button', 'msg-form__send-button', 'Send');
+  if (mode === 'late-button') box.addEventListener('input', () => { main.querySelector('button') || add(main, 'button', 'msg-form__send-button', 'Send'); });
+  box.addEventListener('keydown', async e => {
+    if (e.key !== 'Enter' || mode === 'newline') return;
+    e.preventDefault();
+    const text = box.textContent;
+    await fetch('/attempt', {method: 'POST', body: id + ':' + text});
+    if (mode === 'swallow') return;
+    if (mode === 'challenge-after-send') { location.href = '/checkpoint/x'; return; }
+    box.replaceChildren();
+    const last = [...main.querySelectorAll('.msg-s-event-listitem')].pop();
+    const li = message(list, [last.matches('.msg-s-event-listitem--other') ? 'Me Myself' : '', true, text]);
+    const state = add(li.firstChild, 'span', 'msg-s-event-with-indicator__sending-indicator', '', {title: 'Sending'});
+    if (mode !== 'stuck-sending') setTimeout(() => { state.title = mode === 'fail' ? 'Failed to send' : 'Sent at 5:02 PM'; }, 200);
+    if (mode === 'late-fail') setTimeout(() => add(li, 'span', '', 'Message failed to send. Retry'), 500);
+  });
+}
+function go(id, chat) {
+  history.pushState({}, '', `/messaging/thread/${id}/?mode=${mode}`);
+  if (chat) setTimeout(() => open_(...chat), 20); else setTimeout(() => { main?.remove(); main = shown = null; }, 20);
+}
+function page() {
+  if (mode !== 'no-new-link') add(root, 'a', '', 'New', {href: '/messaging/thread/new/'}).addEventListener('click', e => { e.preventDefault(); if (mode !== 'lands-always') go('new'); });
+  const list = add(root, 'ul', mode === 'relabelled' ? 'list' : 'msg-conversations-container__conversations-list');
+  for (const [id, name, preview, unread, kind] of chats) {
+    const li = add(list, 'li', 'msg-conversation-listitem'), card = add(li, mode === 'links' ? 'a' : 'div', '', '', mode === 'links' ? {href: `/messaging/thread/${id}/`} : {tabindex: 0});
+    add(card, 'span', 'hidden', 'Status is online');
+    if (mode !== 'noname') add(card, 'h3', 'msg-conversation-listitem__participant-names', name);
+    add(card, 'time', '', '5:02 PM');
+    if (kind) add(card, 'span', 'msg-conversation-card__pill', kind);
+    add(card, 'p', 'msg-conversation-card__message-snippet', preview);
+    if (unread) add(card, 'span', 'msg-conversation-card__unread-count', '1');
+    card.addEventListener('click', e => { e.preventDefault(); const c = mode === 'wrongchat' ? chats[2] : [id, name, 0, 0, kind]; go(c[0], [c[0], c[1], c[4]]); });
+  }
+  if (mode === 'lands' && !sessionStorage.landed || mode === 'lands-always') { sessionStorage.landed = 'yes'; go('2-aa', ['2-aa', 'Sam Lee', '']); }
+}
+if (mode === 'dialog') add(add(document.body, 'div', '', '', {role: 'dialog'}), 'h2', '', 'Save time with Premium');
+if (mode === 'captcha') add(document.body, 'iframe', '', '', {title: 'captcha challenge'});
+setTimeout(page, 50);
+</script></body></html>

@@ -1,0 +1,180 @@
+<!doctype html>
+<!-- A made-up stand-in for Instagram's inbox; every name is fake. The list is built like the real one, as seen on
+     2026-12-27, except that its rows have links here unless the mode is nolinks, duplicate or long. An open chat is
+     built like the real one seen on 2026-12-30, except that the user's own messages are a guess.
+     ?mode= picks a scenario. Every Enter press is reported to the server at /attempt. -->
+<html lang="en"><meta charset="utf-8"><title>Fixture inbox</title>
+<style>
+  body { display: flex; margin: 0 } .row { display: block; width: 399px; height: 72px; overflow: hidden; box-sizing: border-box; position: absolute }
+  .tall { position: relative; width: 399px } .scrolls { height: 481px; overflow-y: auto; flex: none }
+  .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0) }
+  .area { width: 600px; height: 400px; overflow-y: auto; display: flex; flex-direction: column-reverse }
+  .line { display: flex; margin-left: 35px } .mine .line { justify-content: flex-end; margin: 0 }
+  [role=textbox] { border: 1px solid; min-height: 20px; width: 300px } .text { white-space: pre-wrap }
+</style>
+<body><script>
+let mode = new URLSearchParams(location.search).get('mode') || '';
+const add = (up, tag, attrs = {}, text = '') => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.textContent = text; up.append(e); return e;
+};
+const threads = [
+  ['101', 'Sam Lee', 'See you there', true], ['102', 'Book Club', 'Ana: chapter 3', false],
+  ['103', 'You Jin', 'ok', false]];
+if (mode === 'duplicate') threads.push(['104', 'Sam Lee', 'other Sam', false]);
+const history_ = {
+  101: [['date', 'Yesterday 5:02 PM'], ['Sam Lee sent', 'Free\n  Thursday? 🎉'], ['You sent', 'ok'],
+        ['You replied to Sam Lee', 'See you there'], ['Sam Lee sent', null]],
+  102: [['Ana sent', 'chapter 3']], 103: [['You Jin sent', 'ok'], ['You Jin replied to you', 'yes']],
+  104: [['Sam Lee sent', 'other Sam']]};
+
+// As on the real page: a message is in a group, on the right if it is the user's own, with hidden buttons that name its sender.
+const username = who => who === 'You' ? 'me.myself' : who.toLowerCase().replace(/ /g, '.');
+function message(pane, [head, text]) {
+  if (head === 'date') return add(add(pane, 'div'), 'span', {dir: 'auto', class: 'text'}, text);
+  const who = head.replace(/ (sent|replied to .*)$/, ''), mine = who === 'You';
+  const row = add(pane, 'div', {role: 'group', tabindex: -1, class: 'message'});
+  if (mine || mode === 'swapped' && text === null) row.classList.add('mine');
+  if (/replied/.test(head)) add(row, 'span', {dir: 'auto'}, head);
+  if (!mine && !['unnamed', 'nosender'].includes(mode)) add(row, 'span', {dir: 'auto'}, who);
+  const line = add(row, 'div', {class: 'line'});
+  if (!mine) add(add(line, 'a', {href: '/x', 'aria-label': 'Open the profile page of ' + username(who)}), 'img', {alt: ''});
+  const cell = add(add(line, 'div', {role: 'article', 'aria-roledescription': 'message'}), 'div', {role: 'none'});
+  if (text === null) add(cell, 'img', {alt: ''});
+  else {
+    const [before, after] = text.split('🎉'), body = add(add(cell, 'span', {dir: 'auto'}), 'div', {dir: 'auto', class: 'text'}, before);
+    if (after !== undefined) { add(body, 'img', {alt: '🎉'}); body.append(after); }
+  }
+  if (mode !== 'nosender')
+    add(add(line, 'div', {role: 'group', 'aria-label': 'Message actions', style: 'opacity: 0'}),
+        'div', {role: 'button', 'aria-label': 'React to message from ' + username(who)});
+  return row;
+}
+
+const report = (what, body) => fetch(what, {method: 'POST', body}).catch(() => {});
+let main, shown = null;
+// Someone writes: the open chat shows it, and so marks it seen.
+window.arrive = (id, author, text) => {
+  if (shown !== id) return;
+  message(main.querySelector('.pane'), [author + ' sent', text]);
+  report('/seen', id);
+};
+function open_(id, name) {
+  main?.remove();
+  shown = id;
+  report('/seen', id);
+  main = add(document.body, 'main');
+  add(add(add(main, 'div', {role: 'button', tabindex: 0, 'aria-label': 'Open the details pane of the chat'}), 'h2', {dir: 'auto'}),
+      'span', {title: name}, name);
+  const all = add(add(main, 'div', {class: 'area'}), 'div'), pane = add(all, 'div', {class: 'pane'});
+  const below = add(all, 'span', {dir: 'auto'}, 'Seen by Sam Lee');
+  (history_[id] || [[name + ' sent', 'hey']]).forEach(m => message(pane, m));
+  const box = add(main, 'div', {role: 'textbox', 'aria-placeholder': 'Message...', contenteditable: 'true'});
+  if (mode === 'draft') box.textContent = 'half a thou';
+  if (mode === 'autocorrect') box.addEventListener('input', () => { box.textContent += '!'; });
+  box.addEventListener('keydown', async e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const text = box.textContent;
+    await fetch('/attempt', {method: 'POST', body: id + ':' + text});
+    if (mode === 'swallow') return;
+    if (mode === 'challenge-after-send') { location.href = '/challenge/x/'; return; }
+    box.textContent = '';
+    if (mode === 'vanish') return;
+    if (mode === 'late') await new Promise(r => setTimeout(r, 700));
+    if (mode === 'slow-send') await new Promise(r => setTimeout(r, 1500));
+    const row = message(pane, ['You sent', text]);
+    // Late enough that a backend which hardly waits is caught, and well below instagram.SETTLE in the tests.
+    if (mode.endsWith('fail')) setTimeout(() => mode === 'below-fail' ? below.textContent = 'Failed to send' :
+      mode === 'picture-fail' ? add(row, 'svg', {role: 'img', 'aria-label': 'Failed to send'}) :
+      add(mode === 'fail' ? row : row.querySelector('[role=article]'), 'span', {}, 'Failed to send'), 500);
+    if (mode === 'remove') setTimeout(() => row.remove(), 500);
+  });
+}
+
+function inbox() {
+  if (mode !== 'no-inbox-link') {
+    for (const other of ['Notifications', 'Sam Lee']) {  // the same address, but they open something else
+      const wrong = add(document.body, 'a', {href: '/direct/inbox/'}, 'N');
+      add(wrong, 'svg', {role: 'img', 'aria-label': other});
+      wrong.addEventListener('click', e => { e.preventDefault(); report('/wrong-link', other); });
+    }
+    const link = add(document.body, 'a', {href: '/direct/inbox/'}, 'M');
+    link.append(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+    link.lastChild.setAttribute('aria-label', 'Messages');
+    link.addEventListener('click', e => {
+      e.preventDefault();
+      if (mode === 'lands-always') return;
+      history.pushState({}, '', `/direct/inbox/?mode=${mode}`);
+      setTimeout(() => { main?.remove(); main = shown = null; }, 50);
+    });
+  }
+  if (mode === 'lands' && !sessionStorage.landed || mode === 'lands-always') {
+    sessionStorage.landed = 'yes';
+    history.replaceState({}, '', `/direct/t/101/?mode=${mode}`);
+    open_('101', 'Sam Lee');
+  }
+  const list = add(document.body, 'div', {
+    role: 'navigation', 'aria-label': mode === 'relabelled' ? 'Conversations' : 'Thread list'});
+  add(add(list, 'div', {role: 'button', tabindex: 0}), 'h2', {}, 'my.account');
+  add(add(list, 'div', {role: 'button', tabindex: 0}), 'svg', {role: 'img', 'aria-label': 'New message'});
+  const note = add(add(add(list, 'ul'), 'li'), 'div', {role: 'button', tabindex: 0});  // a friend's note, not a chat
+  add(note, 'span', {}, 'listening to something'); add(note, 'span', {dir: 'auto'}, 'Noah Notes');
+  add(list, 'h1', {}, 'Messages'); add(list, 'a', {href: '/direct/requests/'}, 'Requests');
+  if (mode === 'empty') return;
+  const scrolls = add(list, 'div', {class: 'scrolls'}), tall = add(scrolls, 'div', {class: 'tall'});
+  const long = mode.startsWith('long'), linked = !['nolinks', 'duplicate'].includes(mode) && !long;
+  const all = long ? [...threads, ...[...Array(12)].map((_, i) => [`2${i}`, `Friend ${i}`, 'hey', false])] : threads;
+  let batches = {'long-older': 2, 'long-older-challenge': 1, 'long-older-moves': 2}[mode] || 0, busy = false, end = false;
+  if (mode === 'long-duplicate') all.push(['301', 'Sam Lee', 'another Sam', false]);
+  const size = () => { tall.style.height = 72 * (all.length + (long && !end)) + 'px'; };
+  size();
+  const loader = add(document.createElement('div'), 'div', {class: 'row', role: 'button', tabindex: 0});
+  add(add(loader, 'div'), 'div', {role: 'status', 'aria-label': 'Loading...'});
+  // The site adds a batch once the last row comes into view.
+  new IntersectionObserver(seen => {
+    if (!batches || busy || !seen.some(s => s.isIntersecting)) return;
+    busy = true;
+    setTimeout(() => {
+      if (mode === 'long-older-challenge') { location.href = '/challenge/x/'; return; }
+      const n = batches--;
+      for (let i = 0; i < 20; i++) all.push([`${n}9${i}`, `Older ${n} ${i}`, 'hey', false]);
+      if (mode === 'long-older-moves') all.unshift(all.splice(5, 1)[0]);
+      end = !batches; busy = false; size(); draw();
+    }, 300);
+  }, {root: scrolls}).observe(loader);
+  const place = (row, i) => { row.style.top = 72 * i + 'px'; return row; };
+  function draw() {  // only the rows in view, and always the last one, which says that more can be loaded
+    const from = scrolls.scrollTop / 72 - 1, to = (scrolls.scrollTop + 481) / 72;
+    tall.replaceChildren();
+    all.forEach((chat, i) => { if (!long || i > from && i < to && !(mode === 'long-stuck' && i > 6)) place(line(...chat), i); });
+    if (long && !end) tall.append(place(loader, all.length));
+    if (long && scrolls.scrollTop + 481 > 72 * all.length + 1) report('/loaded-more', '');
+  }
+  function line(id, name, preview, unread) {
+    const row = add(tall, linked ? 'a' : 'div', linked
+      ? {class: 'row', href: `/direct/t/${id}/`} : {class: 'row', role: 'button', tabindex: 0});
+    add(row, 'img', {alt: '', 'aria-hidden': 'true'}); add(row, 'div', {class: 'hidden'}, 'Active');
+    add(add(row, 'span', {dir: 'auto'}), 'span', mode === 'noname' && id === '101' ? {} : {title: name}, name);
+    add(add(row, 'span', {dir: 'auto'}), 'span', {}, preview);
+    add(row, 'span', {'aria-hidden': 'true'}, '·');
+    add(add(add(row, 'span', {dir: 'auto'}), 'abbr', {'aria-label': '9 hours ago'}), 'span', {}, '9h');
+    if (unread) add(add(row, 'span'), 'div', {class: 'hidden'}, 'Unread');
+    row.addEventListener('click', e => {
+      e.preventDefault();
+      if (mode === 'stuck') { history.pushState({}, '', `/direct/t/${id}/?mode=${mode}`); return; }
+      const [shownId, shownName] = mode === 'wrongchat' ? threads[2] : [id, name];
+      history.pushState({}, '', `/direct/t/${shownId}/?mode=${mode}`);
+      setTimeout(() => open_(shownId, shownName), mode === 'slow' ? 500 : 0);
+    });
+    return row;
+  }
+  draw();
+  if (long) scrolls.addEventListener('scroll', () => setTimeout(draw, 30));
+}
+if (mode === 'dialog') add(add(document.body, 'div', {role: 'dialog'}), 'h2', {}, 'Turn on Notifications');
+if (mode === 'captcha') add(document.body, 'iframe', {title: 'captcha challenge'});
+if (mode === 'late-login') setTimeout(() => { location.href = '/accounts/login/'; }, 300);
+else setTimeout(inbox, 50);
+</script></body></html>

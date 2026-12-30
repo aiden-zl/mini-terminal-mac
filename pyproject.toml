@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mini-terminal"
+version = "0.1.0"
+description = "Email, calendar, weather and DMs in one terminal"
+requires-python = ">=3.12"
+dependencies = [
+  "textual>=8.2.8,<8.3",  # app.py replaces some of its internals
+  "rich>=14.2",
+  "keyring>=25",
+  "httpx>=0.27",
+  "certifi>=2024.7",  # for a Python that has no certificates of its own
+  "html2text>=2024.2.26",
+  "icalendar>=7",  # older ones don't report broken events
+  "recurring-ical-events>=3.8.1",  # the first that works with icalendar 7
+  "x-wr-timezone>=2",  # recurring-ical-events uses it too
+  "playwright>=1.51",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "pyte>=0.8", "hypothesis>=6.100"]
+
+[project.scripts]
+mt = "mini_terminal.cli:main"
+
+[tool.setuptools]
+packages = ["mini_terminal"]
+
+[tool.setuptools.package-data]
+mini_terminal = ["icon.icns"]
